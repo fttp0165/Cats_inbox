@@ -26,6 +26,13 @@
         </span>
       </p>
     </div>
+    {# T14a:推送來源登記在另一頁(同為 admin 專屬)。
+       🔴 D07 整併補回:這個入口是 T14a 分支加的,而該分支寫於介面改版之前 ——
+          合併時本頁整頁採改版後的版本,入口改用同一套樣式放在這裡,不是丟掉。
+          少了它,來源登記頁**沒有任何入口**(導覽列不列它),只能手打網址。 #}
+    {% if can_manage_sources %}
+    <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/sources">推送來源登記</a>
+    {% endif %}
   </header>
 
   <div class="note note-quiet mb-3">

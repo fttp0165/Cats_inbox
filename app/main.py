@@ -82,6 +82,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         from app.routes_auth import build_auth_router
         from app.routes_business import build_business_router
         from app.routes_inbox import build_inbox_router
+        from app.routes_push import build_push_router
         from app.session import SessionStore
 
         # 🔴 建立 engine,但**不** create_all —— schema 的唯一權威是
@@ -101,6 +102,9 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         router.include_router(build_publish_page_router(settings=settings))
         router.include_router(build_business_router())
         router.include_router(build_admin_router(settings=settings))
+        # T14a:推送 API(S2S)。🔴 它**只認服務憑證**,不讀 session cookie;
+        #    沒有任何啟用中的來源時等於全拒(deny-by-default)。
+        router.include_router(build_push_router(settings=settings))
         # `app.state` 是 `app/deps.py` 取用 store/oidc/clock 的唯一途徑
         # ——相依函式拿不到 closure,只拿得到 request。
         app.state.oidc = oidc
@@ -214,9 +218,18 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
            錯誤內容只給代碼,不給細節——細節只進 log,不告訴呼叫方
            「是哪一項不對」(那等於幫攻擊者縮小範圍)。
         """
+        # 🔴 D07 整併:這裡是兩條分支各改一半的地方,**兩半都要留**。
+        #    T08d(介面線):瀏覽器看頁面時給錯誤頁,不給裸 JSON;
+        #    T14a(推送線):S2S 端點的 401/403 要帶 `WWW-Authenticate`(RFC 6750 §3)。
+        #    兩者不打架:`_wants_html` 排除路徑含 `/api/` 的請求,而推送端點掛在
+        #    `/inbox/api/v1/…` —— 所以服務呼叫方永遠走下面的 JSON 分支並拿到標頭。
+        #    ⚠ 只留任一邊都不會有測試以外的症狀:少了上半,真人看到裸 JSON;
+        #      少了下半,來源系統的 SDK 拿不到 `WWW-Authenticate` 而無從判斷該重取 token。
         if exc.status_code in (401, 403, 404) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code)
-        return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+        return JSONResponse(
+            {"error": exc.code}, status_code=exc.status_code, headers=exc.headers
+        )
 
     return app
 
