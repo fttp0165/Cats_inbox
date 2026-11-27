@@ -34,7 +34,8 @@ def _login_full(app_client_bootstrap, db_session):
     return http
 
 
-PAGES = ["/inbox/", "/inbox/announcements/new", "/inbox/admin/users", "/inbox/pending"]
+# 🔴 D07:`/inbox/admin/sources`(T14a 的來源後台)整併時補進這份固定清單,理由同 test_ui_design.py。
+PAGES = ["/inbox/", "/inbox/announcements/new", "/inbox/admin/users", "/inbox/admin/sources", "/inbox/pending"]
 
 
 @pytest.mark.parametrize("path", PAGES)

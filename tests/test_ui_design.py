@@ -26,7 +26,11 @@ TEMPLATES = Path(__file__).resolve().parents[1] / "app" / "templates"
 APP_CSS_LINK = '<link rel="stylesheet" href="/inbox/assets/app.css">'
 NAV_OPEN = '<nav class="app-nav'
 
-SIGNED_IN_PAGES = ["/inbox/", "/inbox/announcements/new", "/inbox/admin/users"]
+# 🔴 D07(2026-11-27):`/inbox/admin/sources` 是 T14a 分支加的第六個頁面,而它寫於介面改版之前。
+#    本檔的逐頁守門用的是這份**固定清單**(只有模板層那兩條用 glob),所以整併當下
+#    只有 glob 那兩條抓到它,「有沒有共用樣式 / 導覽列 / <script>」這幾條**根本沒去看它**。
+#    ⚠ 新增頁面時這份清單要跟著加 —— 漏加不會紅(本專案記過多次的形狀:守門只覆蓋一部分對象)。
+SIGNED_IN_PAGES = ["/inbox/", "/inbox/announcements/new", "/inbox/admin/users", "/inbox/admin/sources"]
 ALL_PAGES = SIGNED_IN_PAGES + ["/inbox/pending", "/inbox/logged-out/"]
 
 # ISO UTC 含微秒的形狀 —— 畫面上**不得**出現

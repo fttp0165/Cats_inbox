@@ -171,6 +171,7 @@ def build_admin_router(*, settings) -> APIRouter:
         """
         from app.repo import list_source_apps
 
+        sub, roles = identity
         with session_scope() as db:
             rows = [
                 {
@@ -192,6 +193,12 @@ def build_admin_router(*, settings) -> APIRouter:
                 "scope": SCOPE_NOTIFICATION_PUSH,
                 "label_max": SOURCE_LABEL_MAX,
                 "own_client_id": settings.oidc_client_id,
+                # 🔴 D07 整併:本頁原本寫於介面改版之前(整頁自帶 <style>、沒有導覽列)。
+                #    改用共用版面之後,版面需要這兩樣 —— 少了 `sub` 頁尾是空的、
+                #    少了導覽列旗標則**整條導覽列只剩「回入口」**,而頁面照樣 200。
+                #    本頁屬於後台區,所以作用中的入口是「角色後台」。
+                "sub": sub,
+                **nav_context(roles, active="admin"),
                 "csrf_token": csrf_token_for(request),
             },
             headers={"Cache-Control": "no-store"},

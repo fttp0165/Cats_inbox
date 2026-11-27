@@ -19,6 +19,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.authz import (
     CAP_MANAGE_ROLES,
+    CAP_MANAGE_SOURCES,
     CAP_PUBLISH_ANNOUNCEMENT,
     CAP_READ_OWN,
     has_capability,
@@ -74,7 +75,7 @@ def nav_context(roles, *, active: str) -> dict:
     """由這個人的角色算出共用導覽列要顯示哪些入口。
 
     參數: roles — 該人的啟用角色;active — 現在這一頁(`inbox` / `publish` / `admin` / `pending`)
-    回傳: dict(`can_read` / `can_publish` / `can_admin` / `nav_active`),直接 `**` 進 context
+    回傳: dict(`can_read` / `can_publish` / `can_admin` / `can_manage_sources` / `nav_active`),直接 `**` 進 context
     副作用: 無
 
     🔴 只在**真的有能力**時才顯示入口(T09b 的原則):顯示一個點下去會 403 的連結
@@ -85,5 +86,11 @@ def nav_context(roles, *, active: str) -> dict:
         "can_read": has_capability(roles, CAP_READ_OWN),
         "can_publish": has_capability(roles, CAP_PUBLISH_ANNOUNCEMENT),
         "can_admin": has_capability(roles, CAP_MANAGE_ROLES),
+        # 🔴 D07(2026-11-27 整併):推送來源登記頁(T14a)的入口旗標。
+        #    那一頁是另一條分支加的,當時還沒有這個函式 —— 整併後它的入口
+        #    (角色後台右上角的按鈕)照同一個原則:**有能力才顯示**。
+        #    ⚠ 目前 `admin` 同時具備 manage_roles 與 manage_sources,兩個旗標恆等;
+        #      分開算是為了哪天兩個能力拆給不同角色時,入口不會跟錯旗標。
+        "can_manage_sources": has_capability(roles, CAP_MANAGE_SOURCES),
         "nav_active": active,
     }
