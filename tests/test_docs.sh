@@ -229,6 +229,73 @@ else
   ok "零 Authentik 殘留"
 fi
 
+echo "[9] 文件時間戳不得晚於現在"
+
+# 🔴 「建立日期 / 最後更新」寫的是**當下**(開發機的 `date`),不是預估的完工時刻。
+#    這個錯在紀錄上是第三次:SSO 契約 v2.16;本 repo T14a(2026-09-23:回寫的七份文件有六份
+#    寫成 15:25~15:55,而它們 15:21 就 commit 了);2026-11-27 D07 —— **又是六份**,
+#    最遠的那一個在實測當下仍比現在晚 154 分。
+#    前兩次都是事後發現、事後更正、然後記一筆 —— 記了兩次而沒有一個會紅的東西,於是有第三次。
+#    它不會有任何錯誤訊息:文件照樣合第七條(三行齊、有版本歷史),只是時間是假的;
+#    而跨系統對時靠的正是這些時間(portal 憲法第四條7 記過:標錯會把同一秒的兩件事讀成不相干)。
+# ⚠ 這道守門**只擋得住還在未來的戳記**:寫完隔很久才跑測試,時間追上了它就是綠的;
+#    寫成「過去的錯誤時間」它也看不出來。它擋的是「動工時順手寫下預估完工時刻」——
+#    那個當下跑 `bash tests/run_all.sh` 就會紅,而那正是實際發生三次的形狀。
+# ⚠ 文件上的時間一律視為 **UTC+8**(本專案慣例)。CI 的機器是 UTC,所以不能拿執行機的本地時區去比;
+#    用固定位移而不是 zoneinfo,理由同 `app/templating.py::TAIPEI`(tzdata 不保證存在)。
+# ⚠ 容許 2 分鐘:戳記只到分,加上「寫的那台」與「跑測試的那台」之間的時鐘差。
+# ⚠ 清單用 glob(`docs/**/*.md` + 兩份根目錄文件),不手寫 —— 日誌是最容易寫錯時間的地方
+#    (這次最遠的那一個就在日誌上),而日誌每個任務長一份。
+#    沒有可解析戳記的檔案**算紅**,不是跳過:跳過會讓「沒驗」看起來像「驗過」。
+STAMP_CMP="$("${PY:-python3}" - <<'GATE'
+import datetime as dt
+import pathlib
+import re
+
+TPE = dt.timezone(dt.timedelta(hours=8))
+now = dt.datetime.now(TPE)
+SLACK = dt.timedelta(minutes=2)
+STAMP = re.compile(r"^\*\*(建立日期|最後更新):\*\*\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}:\d{2}))?", re.M)
+
+files = [p for p in [pathlib.Path("CLAUDE.md"), pathlib.Path("README.md")] if p.is_file()]
+files += sorted(pathlib.Path("docs").rglob("*.md"))
+
+bad, unparsed, n = [], [], 0
+for p in files:
+    # 戳記在檔頭;只看前 15 行,內文引用別份文件的戳記(例如日誌裡貼的範例)不算
+    head = "\n".join(p.read_text(encoding="utf-8").splitlines()[:15])
+    found = STAMP.findall(head)
+    if not found:
+        unparsed.append(str(p))
+        continue
+    for label, day, hm in found:
+        n += 1
+        # 只有日期沒有時分的當成當天 00:00 —— 只要求「不是未來的日子」
+        t = dt.datetime.strptime(f"{day} {hm or '00:00'}", "%Y-%m-%d %H:%M").replace(tzinfo=TPE)
+        if t > now + SLACK:
+            ahead = int((t - now).total_seconds() // 60)
+            bad.append(f"{p}:{label} {day} {hm} 比現在晚 {ahead} 分")
+
+problems = []
+# 🔴 數量下限:解析不到任何檔案時迴圈是空的,而**空迴圈是全綠的**(本檔 [2] 記過同一個形狀)
+if len(files) < 20:
+    problems.append(f"只列舉到 {len(files)} 份 md(清單可能沒展開;守門會變成空檢查)")
+problems += [f"{x}:檔頭沒有可解析的「建立日期 / 最後更新」(第七條1),無從驗起" for x in unparsed]
+problems += bad
+if problems:
+    print(f"NG 現在是 {now:%Y-%m-%d %H:%M}(UTC+8);以開發機的 date 為準,不寫預估的完工時刻:")
+    print("\n".join(problems))
+else:
+    print(f"OK 🔴 {len(files)} 份文件、{n} 個時間戳都不晚於現在({now:%Y-%m-%d %H:%M} UTC+8)")
+GATE
+)"
+case "$STAMP_CMP" in
+  OK*) ok "${STAMP_CMP#OK }" ;;
+  # 🔴 空輸出 = 守門自己沒跑起來(找不到直譯器、腳本出錯)。沒驗不算通過 —— 一律紅。
+  "")  ng "文件時間戳" "守門自己沒跑起來(找不到直譯器或腳本出錯)" ;;
+  *)   ng "文件時間戳" "${STAMP_CMP#NG }" ;;
+esac
+
 echo ""
 echo "結果: ${PASS} 過 / ${FAIL} 敗"
 [ "$FAIL" -eq 0 ] || exit 1

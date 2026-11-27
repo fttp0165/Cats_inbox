@@ -1,8 +1,8 @@
 # cats-inbox 發版 SOP
 
 **建立日期:** 2026-08-25 17:05
-**最後更新:** 2026-11-11 18:20
-**版本:** v1.8
+**最後更新:** 2026-11-27 11:13
+**版本:** v1.9
 **適用範圍:** cats-inbox 的每一次發版(打 tag → 建映像 → VM 換版)
 **權威依據:** 憲法**第八條**(發版儀式)+ 平台紅線(不用 `latest`、不在正式機建置)
 
@@ -75,6 +75,27 @@ bash tests/run_all.sh
 Target 為 `claude/magical-carson-2vn1ns`。**要不要把發版基準改回 `main`(先併回再打 tag)是待 Benny 決定的事**,
 本節的「分支 main」字樣先不改 —— 改了等於宣稱做過。
 💡 **GitHub UI 建 Release 時一次建 tag**(指令稿第 0 步)比本機推 tag 再補 Release 更對:沒有裸 tag 的空窗。
+
+🔴 **2026-11-27 更新(D07):上面那個「待 Benny 決定」已經決定 —— 併。**
+介面線(`claude/magical-carson-2vn1ns`)與推送線(`claude/exciting-einstein-xnb8wx`)已併回**預設分支**
+`claude/cats-inbox-development-plan-ghwd9s`;Release 頁的預設 Target 不再指向 09-01 的舊 commit。
+由此立兩條規矩:
+
+1. 🔴 **工作分支做完要併回預設分支。** `v0.1.2`、`v0.1.3` 的失敗不是誰選錯 Target ——
+   是預設分支過期 12 週,而表單的預設值指向它。**預設值是對的,比提醒人改預設值可靠。**
+2. 🔴 **版本號相同不代表內容相同。** 一致性檢查只比 `tag == __version__ == compose tag`;
+   同一個常數可以出現在好幾個 commit 上(例:`0.1.4` 在 `8448b1b` 與其後的 T08d commit 上都是)。
+   **打 tag 之後驗 commit**,不只驗綠燈:
+
+   > 🖥️ **在哪執行:** WSL(Ubuntu)· 工作目錄 ~/Cats_inbox · 分支 `claude/cats-inbox-development-plan-ghwd9s`
+
+   ```bash
+   git fetch origin --tags
+   git rev-list -n1 v0.1.4          # 🔴 必須等於你要發的那個 commit(v0.1.4 → 8448b1b…)
+   git ls-tree --name-only v0.1.4 alembic/versions/   # 這一版帶到哪一支 migration
+   ```
+
+   ⚠ 第二行回答「這一版要不要跑 migration」—— Release 說明寫「無 migration」而這裡多出一支,就是發錯 commit。
 
 > 🖥️ **在哪執行:** WSL(Ubuntu)· 工作目錄 ~/Cats_inbox · 分支 main
 
@@ -251,6 +272,7 @@ sudo docker exec cats-inbox-pg psql -U cats_inbox -d cats_inbox -c '\dt'
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.9 | 2026-11-27 | Benny | **§2 補 D07 之後的兩條規矩**。①「要不要把發版基準併回」原標待決,Benny 2026-11-27 回「併」,兩條工作分支已併回預設分支 —— **預設值是對的,比提醒人改預設值可靠**(v1.8 的處置是「tag 一律由命令列指定 commit」,有效但仍靠人記得)。②🔴 **版本號相同不代表內容相同**:一致性檢查只比版本號,而同一個常數可以出現在好幾個 commit 上;整併後若頂端仍是 `0.1.4`,從 UI 發 `v0.1.4` 會**通過**檢查並建出帶 migration `0003` 的映像,而備好的說明寫「無 migration」。新增打 tag 之後的兩行驗證:`git rev-list -n1 <tag>` 對 commit、`git ls-tree <tag> alembic/versions/` 對 migration |
 | v1.8 | 2026-11-11 | Benny | **§5 第 7 項加嚴:tag 一律由命令列指定 commit**。`v0.1.3` 在 UI 上「手選 Target」的提醒下照樣落在預設分支,第二次證明那一格不能靠人記得 |
 | v1.7 | 2026-11-11 | Benny | **§5 新增第 7 項:驗映像真的在 GHCR**。`v0.1.2` 的 Release 頁存在、四段齊,而 tag 指到預設分支上的舊 commit,建置在一致性檢查失敗、沒有映像,28 天沒人發現 —— 第 6 項只驗頁面存在,擋不住這一種 |
 | v1.6 | 2026-10-14 | Benny | **§0 後兩列 ⏳ → ✅**(D06;第二條5):VM 部署 2026-08-29、gateway 路由 2026-10-08 早就完成,SOP 停在 08-29 的狀態 46 天。§2 補一段**tag 實際打在開發分支**的事實(`v0.1.0`/`v0.1.1` 皆然,`main` 停在 PR #1),並明寫「改回 main」是待決、「分支 main」字樣先不改;§4 導言改「本節自 `v0.1.2` 起第一次使用」並補**換版 = 所有人登出一次**(session 在記憶體裡)|

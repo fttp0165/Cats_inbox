@@ -24,7 +24,7 @@ BOOTSTRAP_LINK = '<link rel="stylesheet" href="/inbox/assets/vendor/bootstrap.mi
 
 
 def _login_full(app_client_bootstrap, db_session):
-    """登入成 bootstrap 管理員,再補 announcer,讓五頁都開得了。"""
+    """登入成 bootstrap 管理員,再補 announcer,讓清單上的每一頁都開得了。"""
     http, transport = app_client_bootstrap
     _login(http, transport)
     from app import repo
