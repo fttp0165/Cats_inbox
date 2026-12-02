@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-labelledby="t d" font-family="-apple-system,'Segoe UI','Noto Sans TC','Microsoft JhengHei','PingFang TC',sans-serif">
+  <title id="t">cats-inbox 優化路線圖</title>
+  <desc id="d">四個批次:批次 1 在下一版 0.1.5 之前,批次 2 在接第一個推送來源之前,批次 3 為之後的版本,批次 4 為階段二動工前的設計定案。</desc>
+  <rect x="0" y="0" width="960" height="560" fill="#ffffff"/>
+  <text x="32" y="40" font-size="22" font-weight="700" fill="#1f2328">cats-inbox 優化路線圖(D08 · 2026-12-02)</text>
+  <text x="32" y="64" font-size="13" fill="#57606a">由上而下依序;每一批的觸發條件寫在左欄。紅框 = 正式站 0.1.4 現在就有、且一旦發生就救不回來。</text>
+
+  <!-- 批次 1 -->
+  <rect x="32" y="84" width="896" height="132" rx="10" fill="#fff5f5" stroke="#cf222e" stroke-width="1.5"/>
+  <text x="48" y="110" font-size="16" font-weight="700" fill="#a40e26">批次 1</text>
+  <text x="48" y="130" font-size="12" fill="#57606a">下一版 0.1.5 之前</text>
+  <text x="48" y="148" font-size="12" fill="#57606a">約 22 h</text>
+  <g font-size="13" fill="#1f2328">
+    <rect x="190" y="98" width="160" height="30" rx="6" fill="#ffffff" stroke="#cf222e"/><text x="200" y="118">U1 登入落地頁</text>
+    <rect x="360" y="98" width="160" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="370" y="118">U2 錯誤頁死路</text>
+    <rect x="530" y="98" width="180" height="30" rx="6" fill="#ffffff" stroke="#cf222e"/><text x="540" y="118">U3 後台防呆(自鎖)</text>
+    <rect x="720" y="98" width="196" height="30" rx="6" fill="#ffffff" stroke="#cf222e"/><text x="730" y="118">S2 log 紅線(原文進 log)</text>
+    <rect x="190" y="138" width="200" height="30" rx="6" fill="#ffffff" stroke="#cf222e"/><text x="200" y="158">S3 備份與還原演練</text>
+    <rect x="400" y="138" width="190" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="410" y="158">S1a 紅線測試補牙</text>
+    <rect x="600" y="138" width="150" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="610" y="158">S10 文件端點</text>
+    <rect x="760" y="138" width="156" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="770" y="158">S9a log 上限</text>
+  </g>
+  <text x="190" y="196" font-size="12.5" fill="#a40e26" font-weight="600">🔴 硬順序:S3 備份完成之前不跑 migration 0003</text>
+
+  <!-- 箭頭 -->
+  <path d="M480 218 L480 236" stroke="#57606a" stroke-width="2" fill="none"/>
+  <path d="M474 230 L480 240 L486 230" fill="#57606a"/>
+
+  <!-- 批次 2 -->
+  <rect x="32" y="242" width="896" height="76" rx="10" fill="#fff8e6" stroke="#bf8700" stroke-width="1.5"/>
+  <text x="48" y="268" font-size="16" font-weight="700" fill="#7d4e00">批次 2</text>
+  <text x="48" y="288" font-size="12" fill="#57606a">T14b 接第一個來源前</text>
+  <text x="48" y="306" font-size="12" fill="#57606a">約 10 h</text>
+  <g font-size="13" fill="#1f2328">
+    <rect x="190" y="262" width="330" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="200" y="282">S8 推送加固(速率 / 撤回 / 收據 / 標籤)</text>
+    <rect x="530" y="262" width="386" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="540" y="282">S7 同源共居(登出改 POST、action_url 路徑)</text>
+  </g>
+
+  <path d="M480 320 L480 338" stroke="#57606a" stroke-width="2" fill="none"/>
+  <path d="M474 332 L480 342 L486 332" fill="#57606a"/>
+
+  <!-- 批次 3 -->
+  <rect x="32" y="344" width="896" height="112" rx="10" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+  <text x="48" y="370" font-size="16" font-weight="700" fill="#24292f">批次 3</text>
+  <text x="48" y="390" font-size="12" fill="#57606a">之後的版本(可拆)</text>
+  <text x="48" y="408" font-size="12" fill="#57606a">約 60 h</text>
+  <g font-size="12.5" fill="#1f2328">
+    <rect x="190" y="358" width="140" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="198" y="377">U4 公告生命週期</text>
+    <rect x="338" y="358" width="120" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="346" y="377">U5 大量訊息</text>
+    <rect x="466" y="358" width="150" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="474" y="377">U6 無障礙 + 守門</text>
+    <rect x="624" y="358" width="140" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="632" y="377">S4 發版供應鏈</text>
+    <rect x="772" y="358" width="144" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="780" y="377">S6 session 韌性</text>
+    <rect x="190" y="394" width="140" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="198" y="413">S9b 稽核進 DB</text>
+    <rect x="338" y="394" width="120" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="346" y="413">S1b 其餘突變</text>
+    <rect x="466" y="394" width="150" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="474" y="413">S11 · S12 · S13</text>
+    <rect x="624" y="394" width="140" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="632" y="413">P2 文件漂移</text>
+    <rect x="772" y="394" width="144" height="28" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="780" y="413">U7(與 T12)</text>
+  </g>
+
+  <path d="M480 458 L480 476" stroke="#57606a" stroke-width="2" fill="none"/>
+  <path d="M474 470 L480 480 L486 470" fill="#57606a"/>
+
+  <!-- 批次 4 -->
+  <rect x="32" y="482" width="896" height="60" rx="10" fill="#f0f6ff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="48" y="508" font-size="16" font-weight="700" fill="#0550ae">批次 4</text>
+  <text x="48" y="528" font-size="12" fill="#57606a">階段二(M6)動工前</text>
+  <text x="190" y="508" font-size="13" fill="#1f2328">§5 設計需求定案:預設全員可寄五條件 · 名冊 directory:read · 共用不可寄 · 零 JS 對話頁</text>
+  <text x="190" y="528" font-size="13" fill="#1f2328">M6 計畫書;T16 拆 T16a–d(增量約 38–40 h)</text>
+</svg>
