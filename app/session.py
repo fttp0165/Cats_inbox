@@ -49,8 +49,20 @@ TX_TTL_SECONDS = 600
 class SessionData:
     """一個已登入使用者的 session。
 
-    🔴 刻意**只存 `sub`**,不存姓名、不存 email(平台紅線:業務庫只存 sub)。
-    `claims` 只保留驗證後需要的少數欄位,不整包塞。
+    `claims` 只保留驗證後需要的少數欄位,不整包塞;**不存 email**(本 client 刻意不申請 email scope)。
+
+    T08e(2026-12-02):多存三個**顯示用**欄位 `username` / `name` / `name_zh`,給頁尾的
+    「登入身分」用。原本這裡寫「刻意只存 sub,不存姓名」,依據是契約 §4.2a L1;
+    **契約 v4.0(2026-09-30)§4.2 已取代那段限制** —— 姓名與帳號在平台內可以存、可以顯示。
+    🔴 v4.0 沒有放寬的照舊(§4.2.2):
+       ① 身分只認 `sub` —— 這三欄**不得**拿來比對、查詢、當鍵;
+       ② 授權不看人員資料 —— `current_identity` / `app.authz` 不讀它們(源碼測試釘住);
+       ③ 應用程式 log 只記 `sub`(§4.2.4)—— session 不被記錄,`log_event` 也不得帶它們。
+    ⚠ 只在**登入當下**自已驗簽的 ID token 取得;續期沿用前一份(見 `app/deps.py`)。
+      IdP 上改了名字,要下次登入才會反映 —— 顯示用的值落後一個 session 可以接受,
+      而多一條寫入路徑換來的只是這幾分鐘的即時性。
+    ⚠ 三欄皆可能為 None:`name` 由 firstName+lastName 推導,兩者皆空時不存在(契約 §3.1);
+      `name_zh` 要 portal 在本 client 掛 mapper 才會出現。
     """
 
     sub: str
@@ -60,6 +72,9 @@ class SessionData:
     id_token: str                # 登出時當 id_token_hint 用(T06)
     access_expires_at: float
     created_at: float
+    username: str | None = None  # `preferred_username`(顯示用,不當鍵:可以改名)
+    name: str | None = None      # `name`(firstName + lastName,本 realm 放英文名)
+    name_zh: str | None = None   # `name_zh`(中文名;portal 掛 mapper 前恆為 None)
 
 
 @dataclass

@@ -59,6 +59,46 @@ def taipei(value: datetime | str | None) -> str:
     return dt.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
 
 
+def identity_label(session) -> dict | None:
+    """把 session 轉成頁尾「登入身分」要顯示的東西(T08e)。
+
+    參數: session — `SessionData`,或 None(未登入的頁)
+    回傳: dict(`text` 顯示字串、`sub` 完整 sub),或 None
+    副作用: 無
+
+    格式 `帳號 · 中文名 English name`,缺的部分略過:
+      三者都有 → `tlin · 林某某 Test Lin`;沒有中文名 → `tlin · Test Lin`;
+      只有帳號 → `tlin`;帳號與姓名都沒有 → 退回 `sub`。
+    🔴 依據是契約 v4.0 §4.2(人員資料在平台內可以顯示)。完整 `sub` 一律跟著回傳,
+       模板放在 `title` —— §4.2.2 第 2 條「身分只認 `sub`」:回報問題、請管理員開通
+       時要給的是它,不是名字(同名同姓;共用帳號一個 `sub` 背後不只一個人)。
+    ⚠ 中文名與英文名相同時只印一次(有的帳號 firstName/lastName 就填中文)。
+    """
+    if session is None:
+        return None
+    names = [n for n in (session.name_zh, session.name) if n]
+    if len(names) == 2 and names[0] == names[1]:
+        names = names[:1]
+    shown = " ".join(names)
+    if session.username and shown:
+        text = f"{session.username} · {shown}"
+    else:
+        text = session.username or shown or session.sub
+    return {"text": text, "sub": session.sub}
+
+
+def _identity_context(request) -> dict:
+    """Jinja context processor:每一頁都拿得到 `identity`(T08e)。
+
+    🔴 為什麼用 context processor,不讓每個 router 多傳一個參數:
+       D07 整併時,另一條分支加的來源後台**逐頁清單的守門根本沒去看它**;
+       「每個 router 都要記得傳」就是那個形狀。集中在這裡,新頁面自動拿到。
+    ⚠ 值來自 `app/deps.py::resolve_session` 放在 `request.state.session` 的那一份 ——
+      沒經過 session 解析的頁(登出完成頁、錯誤頁)拿到 None,頁尾退回各自傳入的 `sub`。
+    """
+    return {"identity": identity_label(getattr(request.state, "session", None))}
+
+
 def make_templates() -> Jinja2Templates:
     """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器)。
 
@@ -66,7 +106,10 @@ def make_templates() -> Jinja2Templates:
     副作用: 無
     ⚠ 四個 router 各呼叫一次拿到各自的實例沒關係 —— 重點是設定只寫在這裡一處。
     """
-    templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+    templates = Jinja2Templates(
+        directory=str(Path(__file__).parent / "templates"),
+        context_processors=[_identity_context],
+    )
     templates.env.filters["taipei"] = taipei
     return templates
 

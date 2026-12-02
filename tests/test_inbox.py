@@ -225,10 +225,15 @@ def test_inbox_page_renders_for_reader(app_client, db_session):
 
 
 def test_inbox_page_has_no_personal_names(app_client, db_session):
-    """🔴 階段一收件匣頁**零人名**——即使 L1 快取裡**有**姓名也不得出現。
+    """收件匣的**內容區(`<main>`)與 API** 零人名——即使 L1 快取裡**有**姓名也不出現。
 
-    契約 §4.2a L1 明文:顯示名稱快取**不得出現在一般使用者可見頁面**。
-    DI-3(同儕可見的顯示名稱)portal **尚未裁決**,故階段一刻意零人名。
+    ⚠ **T08e(2026-12-02)改寫範圍,不是刪掉。** 原依據是契約 §4.2a L1「顯示名稱快取
+    不得出現在一般使用者可見頁面」+ DI-3 未裁決;**契約 v4.0(2026-09-30)§4.2 已取代
+    那段限制**,頁尾因此改為顯示本人的帳號與姓名(`tests/test_ui_identity.py`)。
+    仍然成立、故本測試仍守著的兩件事:
+      ① 階段一的**設計**:通知的來源以 `source_app` 標籤呈現,不是人 —— 內容區沒有人名;
+      ② §4.2.2 第 4 條「API 照舊是白名單」:回應欄位精確,不順手多一個姓名欄位。
+    範圍因此由整頁收斂到 `<main>`;頁尾的本人身分不在這兩者之內。
 
     🔴 **測法是刻意的:先把姓名寫進快取,再斷言它不出現。**
     直接斷言「頁面上沒有姓名」在快取為空時**必然通過** —— 那是假綠。
@@ -249,9 +254,9 @@ def test_inbox_page_has_no_personal_names(app_client, db_session):
 
     r = http.get("/inbox/")
     assert r.status_code == 200
-    assert cached_name not in r.text, (
-        f"🔴 收件匣頁出現了快取的姓名 {cached_name!r} —— 違反契約 §4.2a L1,"
-        "且 DI-3 尚未裁決"
+    main = r.text.split("<main", 1)[1].split("</main>", 1)[0]
+    assert cached_name not in main, (
+        f"🔴 收件匣的內容區出現了快取的姓名 {cached_name!r} —— 階段一的通知以 source_app 標示來源"
     )
 
     # 🔴 **API 回應也是「一般使用者可見」的面。** 這一段是突變檢查補上的:

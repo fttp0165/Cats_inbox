@@ -37,6 +37,21 @@ from app.session import (
 )
 
 
+def _display_claim(claims: dict, key: str) -> str | None:
+    """取一個顯示用 claim;不是非空字串就當作沒有(T08e)。
+
+    參數: claims — 已驗簽的 ID token claims;key — claim 名
+    回傳: 去頭尾空白後的字串,或 None
+    副作用: 無
+    ⚠ Keycloak 的屬性 mapper 沒設 `multivalued=false` 時,claim 會是陣列 `["林某某"]`
+      (portal RFWO-NAME 段記過)—— 照印會在頁尾出現 `['林某某']`。這裡只收字串,
+      其他形狀一律當作沒有,讓頁尾退回下一個可用的值,而不是印出一個怪東西。
+    """
+    value = claims.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
 def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock) -> APIRouter:
     """建立 auth 路由。
 
@@ -110,6 +125,12 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
             id_token=id_token,
             access_expires_at=clock() + expires_in,
             created_at=clock(),
+            # T08e:頁尾「登入身分」的顯示用欄位(契約 v4.0 §4.2)。只取自**驗簽之後**的
+            #   claims —— 與 `display_name` 同一個理由:驗簽之前的值是任何人都能送的字串。
+            #   🔴 不進 log(§4.2.4);不當鍵、不作授權依據(§4.2.2)。
+            username=_display_claim(claims, "preferred_username"),
+            name=_display_claim(claims, "name"),
+            name_zh=_display_claim(claims, "name_zh"),
         )
 
     # ── 登入 ──────────────────────────────────────────────────────

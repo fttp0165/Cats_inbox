@@ -81,6 +81,11 @@ class FakeTransport:
         # 登入流程產生的是**隨機** nonce,替身簽 token 時必須用同一個,
         # 否則 callback 會因 nonce 不符而拒絕——那是對的行為,不是測試該繞過的。
         self.next_nonce = "test-nonce"
+        # T08e:由測試改寫,讓**下一次**換來的 id_token 多帶 / 少帶某些 claim
+        #   (例:`name_zh` 要 portal 掛 mapper 才會有;測「沒有它時頁尾怎麼退」)。
+        #   預設不動 —— 替身仍給滿 Keycloak 在 profile scope 下實際會給的 claims。
+        self.id_token_extra: dict | None = None
+        self.id_token_omit: tuple[str, ...] = ()
 
     # --- app.oidc.Transport 介面 ---
     def get_json(self, url: str) -> dict:
@@ -113,7 +118,7 @@ class FakeTransport:
             "expires_in": expires_in,
             "id_token": self.idp.id_token(
                 now=self.clock(), kid="kid-new", nonce=nonce, access_token=access,
-                expires_in=expires_in,
+                expires_in=expires_in, extra=self.id_token_extra, omit=self.id_token_omit,
             ),
         }
 

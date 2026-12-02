@@ -68,9 +68,14 @@
   <footer class="app-footer">
     <div class="container app-footer-inner">
       {% block footer %}
-        {% if sub %}
-          {# 顯示本人的 sub 而非姓名:與待開通頁一致(契約 §4.3),全站零人名(§4.2a L1) #}
-          <span>登入身分:<code class="app-sub">{{ sub }}</code></span>
+        {# T08e:顯示帳號與中英文名(契約 v4.0 §4.2 起人員資料可在需登入的頁面顯示)。
+           完整 sub 放 title —— 身分只認 sub(§4.2.2 第 2 條),回報問題時要給的是它。
+           identity 由 app/templating.py 的 context processor 提供;沒有時退回傳入的 sub。
+           ⚠ 待開通頁的本文仍印 sub(契約 §4.3:那是管理員開通時要輸入的值),不在這裡。 #}
+        {% if identity %}
+          <span class="app-identity" title="{{ identity.sub }}">登入身分:<strong>{{ identity.text }}</strong></span>
+        {% elif sub %}
+          <span class="app-identity" title="{{ sub }}">登入身分:<code class="app-sub">{{ sub }}</code></span>
         {% endif %}
       {% endblock %}
       <span class="app-footer-brand">Sporton 統一入口 · 站內信</span>
