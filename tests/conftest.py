@@ -331,6 +331,7 @@ def pg_engine():
         for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
+                    "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
     yield engine
@@ -378,6 +379,7 @@ def models_engine():
         for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
+                    "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
     yield engine

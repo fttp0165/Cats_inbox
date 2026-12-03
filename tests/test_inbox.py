@@ -291,13 +291,26 @@ SENDER_SUB = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 
 def _make_direct(session, *, recipient: str, sender: str, subject: str):
-    """造一則人對人訊息(fixture 假資料;寫入路徑是 T16a 的事,本任務只測顯示)。"""
-    from app.models import CATEGORY_DIRECT, Message
+    """造一則人對人訊息(fixture 假資料;本檔只測顯示)。
 
+    T16a 起 `direct` 訊息必須掛在對話串上(`ck_message_direct_shape`),所以先造一串
+    (同兩人沿用同一串,同 `pair_key` 的規則)再掛訊息。
+    """
+    from sqlalchemy import select
+
+    from app.models import CATEGORY_DIRECT, Message, Thread, ThreadParticipant
+
+    key = ":".join(sorted((recipient, sender)))
+    thread = session.scalar(select(Thread).where(Thread.pair_key == key))
+    if thread is None:
+        thread = Thread(kind="direct", pair_key=key, created_by_sub=sender)
+        session.add(thread)
+        session.flush()
+        session.add_all([ThreadParticipant(thread_id=thread.id, sub=s) for s in (sender, recipient)])
     row = Message(
         id=uuid.uuid4(), recipient_sub=recipient, sender_sub=sender,
         category=CATEGORY_DIRECT, subject=subject, body="測試內容",
-        source_app=None, is_read=False, created_at=datetime.now(timezone.utc),
+        source_app=None, thread_id=thread.id, is_read=False, created_at=datetime.now(timezone.utc),
     )
     session.add(row)
     session.flush()

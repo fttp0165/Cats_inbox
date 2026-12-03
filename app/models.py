@@ -139,6 +139,18 @@ CATEGORY_SYSTEM = "system"   # 系統通知(階段一)
 CATEGORY_DIRECT = "direct"   # 人對人站內信(階段二)
 CATEGORIES = (CATEGORY_SYSTEM, CATEGORY_DIRECT)
 
+# T16a:`message` 的形狀約束(model 與 migration `0005` 共用同一段 SQL,避免兩邊寫得不一樣)。
+#   direct ⇒ 有寄件人、有對話串、沒有來源系統、沒有 action_url;system ⇒ 沒有對話串。
+MESSAGE_SHAPE_SQL = (
+    "(category = 'direct' AND sender_sub IS NOT NULL AND thread_id IS NOT NULL "
+    "AND source_app IS NULL AND action_url IS NULL) "
+    "OR (category = 'system' AND thread_id IS NULL)"
+)
+
+THREAD_KIND_DIRECT = "direct"   # 目前只有 1 對 1(計畫書 §1:不做群組)
+# `pair_key` = 兩個 sub(各 ≤ 64)排序後以 `:` 連接
+PAIR_KEY_MAX = 64 + 1 + 64
+
 AUDIENCE_ALL = "all"
 # 🔴 上游 §4.2 的 `audience` 寫「`all` / 群組」,但**群組定向我方做不到**:
 #    它需要 `groups` claim,而我方 client **刻意沒有申請 groups**
@@ -165,12 +177,19 @@ class Message(Base):
         CheckConstraint(
             "category IN ('system', 'direct')", name="ck_message_category"
         ),
+        # T16a:人對人訊息的形狀由資料庫再擋一次(計畫書 §3.1;五條件 3「人對人不接受 action_url」)。
+        # 🔴 寫入路徑已經驗過(`app/direct.py`);這一條是給**日後任何漏檢的寫入路徑**的 ——
+        #    推送 API 若哪天被改成接受 `category=direct`,它會在這裡撞牆而不是悄悄寫進去。
+        CheckConstraint(MESSAGE_SHAPE_SQL, name="ck_message_direct_shape"),
         # 未讀鈴鐺:A.1 明訂 **30 秒輪詢**,這個查詢由每一個開著入口首頁的人
         # 每 30 秒跑一次。沒有索引時是全表掃描,而**資料少的時候完全看不出來**;
         # 症狀要等訊息累積起來才出現,而且是「整個入口變慢」不是「inbox 變慢」。
         Index("ix_message_recipient_unread", "recipient_sub", "is_read"),
         # 收件匣列表的排序鍵
         Index("ix_message_recipient_created", "recipient_sub", "created_at"),
+        # T16a:對話內容(舊 → 新、最後 50 則)與速率計數(近一小時寄了幾則)
+        Index("ix_message_thread_created", "thread_id", "created_at"),
+        Index("ix_message_sender_created", "sender_sub", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -193,14 +212,64 @@ class Message(Base):
     # 🔴 一律由 service client 身分推導,**不得取自 request body**(本專案紅線)
     #    ——能自稱來源就能冒充任何系統發通知。
     source_app: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # 階段二(人對人)的對話串;階段一一律 NULL
-    thread_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 階段二(人對人)的對話串;`system` 一律 NULL、`direct` 一律有值(`ck_message_direct_shape`)。
+    # T16a 起有外鍵到 `thread.id`;**不設 ondelete** —— 對話串不刪,刪了也不該連帶刪訊息
+    # (管理員訊息查詢 T16f 與稽核都要能找回原文)。
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("thread.id", name="fk_message_thread"), nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 後端產生,不信前端時間(上游 §4.1)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+class Thread(Base):
+    """一串人對人對話(T16a;計畫書 §3.1)。目前只有 1 對 1。
+
+    🔴 `pair_key` 唯一 = **同兩人永遠同一串**。並發的兩個「開對話」不會開出兩串
+       (第二個撞唯一鍵),而兩串的症狀是「兩人各寫一半、互相看不到對方那一半」。
+    ⚠ `created_by_sub` + `created_at` 供「每人新對話 10 則/小時」計數(五條件 3);
+      對方回覆不改變它 —— 開串的人才是「開了新對話」的那個人。
+    """
+
+    __tablename__ = "thread"
+    __table_args__ = (
+        CheckConstraint("kind IN ('direct')", name="ck_thread_kind"),
+        UniqueConstraint("pair_key", name="uq_thread_pair_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default=THREAD_KIND_DIRECT)
+    pair_key: Mapped[str] = mapped_column(String(PAIR_KEY_MAX), nullable=False)
+    created_by_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class ThreadParticipant(Base):
+    """對話串的參與者(T16a)。讀取權限與「對自己隱藏」都以這一列判定。
+
+    🔴 `sub` **不設外鍵**到 `app_user`:收件人多半沒登入過本服務(同 `message.recipient_sub`)。
+    ⚠ `hidden_at` 只影響本人的列表;對方寄來新訊息時清空(計畫書 §3.1)。
+    """
+
+    __tablename__ = "thread_participant"
+    __table_args__ = (
+        # 「我參與的對話」:對話列表的查詢條件
+        Index("ix_thread_participant_sub", "sub"),
+    )
+
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("thread.id", name="fk_thread_participant_thread", ondelete="CASCADE"),
+        primary_key=True)
+    sub: Mapped[str] = mapped_column(String(64), primary_key=True)
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Announcement(Base):

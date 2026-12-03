@@ -1,0 +1,358 @@
+# -*- coding: utf-8 -*-
+"""人對人站內信的資料層(T16a;M6 計畫書 v1.1 §3.1–§3.3)。
+
+用途: 開對話、寄信、開啟對話(標已讀)、對自己隱藏、列出我的對話;收件人驗證與速率上限。
+      完整頁(`/inbox/t/…`)與浮動窗(`/inbox/dock/…`,T16c)共用這一組函式 ——
+      規則只寫一次,兩個入口才不會一邊有檢查、一邊沒有。
+副作用: 讀寫 `thread`、`thread_participant`、`message`(各函式的 docstring 寫明);寫 log(只有 id 與 sub)。
+
+🔴 **寄件人一律由呼叫端從 token 取得後傳入**(本專案紅線「`sender_sub` 一律取 token」);
+   本模組不從任何 request 欄位讀身分。端點那一側由 AST 守門釘住(`tests/test_direct.py`)。
+🔴 **讀取範圍:只有參與者**(憲法 v1.12 A.3)。非參與者、id 格式不對、不存在 → 一律 `NotFound`(404),
+   不讓人用狀態碼探出某個對話串存在;唯一例外是管理員訊息查詢(T16f),不走本模組。
+🔴 內文與主旨**不進 log**;log 只記 id、sub、事件類型(本專案紅線)。
+"""
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import and_, case, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models import (
+    CATEGORY_DIRECT,
+    THREAD_KIND_DIRECT,
+    DirectoryPerson,
+    Message,
+    Thread,
+    ThreadParticipant,
+)
+from app.oidc import OidcError, log_event
+from app.validation import BadRequest, NotFound, require_text
+
+# ── 上限(計畫書 §3.2 (3)、§3.3)────────────────────────────────────
+BODY_MAX = 2000              # 內文字數上限(1 對 1 對話,不是公告)
+SUBJECT_MAX = 60             # 主旨 = 內文第一行的前 60 字
+NEW_THREADS_PER_HOUR = 10    # 每人每小時最多開幾個**新**對話
+MESSAGES_PER_HOUR = 60       # 每人每小時最多寄幾則訊息(開對話的第一則也算)
+CONVERSATION_LIMIT = 50      # 開啟對話時回傳最後幾則
+RATE_WINDOW = timedelta(hours=1)
+
+# Unicode 雙向控制字元(U+202A–202E、U+2066–2069)與零寬字元(U+200B–200D、U+FEFF)。
+# 🔴 同事可控的文字會顯示給另一個人看;雙向字元能讓 `exe.txt` 顯示成 `txt.exe`、
+#    讓一段話看起來是另一段(Trojan Source,CVE-2021-42574)—— 優化計畫書 §5.3 ⑧。
+_INVISIBLE = re.compile("[‪-‮⁦-⁩​-‍﻿]")
+
+
+class RecipientNotAvailable(BadRequest):
+    """收件人不能收 → **400 `recipient_not_available`**。
+
+    🔴 自己 / 已停用 / 這一次同步沒看到 / 名冊沒有 —— **一律同一個回應,一個字都不差**。
+       回應若說「此人已停用」,寄信表單就成了「查某人離職了沒」的工具。
+       哪一種情況只進 log 的 `reason`(給維運查),不回給呼叫方。
+    """
+
+    def __init__(self) -> None:
+        super().__init__("recipient_not_available", "對方目前無法接收站內信")
+
+
+class RateLimited(OidcError):
+    """寄太快 → **429 `rate_limited`**(五條件 3)。"""
+
+    def __init__(self) -> None:
+        super().__init__(429, "rate_limited", "寄送太頻繁,請稍後再試")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 純函式
+# ═══════════════════════════════════════════════════════════════════════
+def pair_key(a: str, b: str) -> str:
+    """兩個 sub 排序後以 `:` 連接 —— 不管誰先開,同兩人得到同一個鍵。"""
+    return ":".join(sorted((a, b)))
+
+
+def strip_invisible(text: str | None) -> str:
+    """剔除雙向控制字元與零寬字元(T16c 顯示**姓名**時用;姓名來自平台名冊,不能拒收只能剔除)。"""
+    return _INVISIBLE.sub("", text or "")
+
+
+def validate_body(body: str | None) -> str:
+    """內文:純文字、去頭尾空白後 1–2000 字;C0 控制字元、雙向控制字元、零寬字元一律拒收。
+
+    回傳: 去過頭尾空白的內文
+    錯誤: BadRequest(400)—— `empty_field` / `field_too_long` / `invalid_characters`
+
+    ⚠ 內文用**拒收**而不是剔除:剔除會讓寄件人以為送出的就是他打的那段字,
+      而收件人看到的是另一段;拒收至少讓寄件人知道有東西不對。
+    """
+    text = require_text(body, field="body", max_length=BODY_MAX)
+    if _INVISIBLE.search(text):
+        raise BadRequest("invalid_characters", "body 含不允許的不可見字元")
+    return text
+
+
+def subject_from_body(body: str) -> str:
+    """人對人訊息的主旨 = 內文第一個非空行的前 60 字(超過加「…」)。
+
+    理由(T16a 計畫段設計 3):`message.subject` 非空,而收件匣列表顯示主旨;
+    固定字串(例「私訊」)會讓每一則看起來都一樣。
+    """
+    first = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+    if len(first) > SUBJECT_MAX:
+        return first[:SUBJECT_MAX] + "…"
+    return first
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_thread_id(value) -> uuid.UUID:
+    """對話串 id:格式不對 = 不存在 → 404(不是 422;格式錯與不存在不該分得出來)。"""
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        raise NotFound("找不到這個對話") from None
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 檢查
+# ═══════════════════════════════════════════════════════════════════════
+def check_recipient(session: Session, *, sender_sub: str, recipient_sub: str | None) -> str:
+    """收件人能不能收(開對話與回覆共用;T16b 找人也用同一套條件)。
+
+    參數: sender_sub — 寄件人(token 的 sub);recipient_sub — 表單送來的收件人 sub
+    回傳: 收件人 sub
+    副作用: 不能收時寫一行 log `recipient_rejected`(`sub` + `reason`;**不記收件人欄位的原值** ——
+            那是使用者可以亂打的字串,可能是一個人名)
+    錯誤: RecipientNotAvailable(400,四種情況同一個回應)
+
+    條件:名冊裡有、`enabled`、`present`、不是自己。🔴 共用帳號**可以收**(不能寄是 T16b 的事)。
+    """
+    reason = None
+    person = None
+    if not recipient_sub or len(recipient_sub) > 64:
+        reason = "unknown"
+    elif recipient_sub == sender_sub:
+        reason = "self"
+    else:
+        person = session.get(DirectoryPerson, recipient_sub)
+        if person is None:
+            reason = "unknown"
+        elif not person.enabled:
+            reason = "disabled"
+        elif not person.present:
+            reason = "absent"
+    if reason:
+        log_event("recipient_rejected", sub=sender_sub, reason=reason)
+        raise RecipientNotAvailable()
+    return recipient_sub
+
+
+def _check_rate(session: Session, *, sub: str, new_thread: bool) -> None:
+    """近一小時的額度(五條件 3)。**以資料庫計數** —— 重啟不歸零,多個容器也算同一份。
+
+    錯誤: RateLimited(429);寫一行 log `rate_limited`(`sub` + `reason`)
+    ⚠ 只數**已寫入的列**:被拒的嘗試(400 / 429)不佔額度。
+    """
+    since = _now() - RATE_WINDOW
+    if new_thread:
+        opened = session.scalar(
+            select(func.count()).select_from(Thread)
+            .where(Thread.created_by_sub == sub, Thread.created_at > since))
+        if opened >= NEW_THREADS_PER_HOUR:
+            log_event("rate_limited", sub=sub, reason="new_threads")
+            raise RateLimited()
+    sent = session.scalar(
+        select(func.count()).select_from(Message)
+        .where(Message.sender_sub == sub, Message.created_at > since))
+    if sent >= MESSAGES_PER_HOUR:
+        log_event("rate_limited", sub=sub, reason="messages")
+        raise RateLimited()
+
+
+def _thread_for(session: Session, *, thread_id, sub: str) -> Thread:
+    """取一串**我參與的**對話;不是參與者一律 404。
+
+    🔴 查詢條件同時帶 thread_id **與** 參與者 sub(同 `repo.mark_message_read` 的理由):
+       先查出來再比對的寫法多一條「查到了但忘記比對」的路徑。
+    """
+    tid = _parse_thread_id(thread_id)
+    thread = session.scalar(
+        select(Thread).join(ThreadParticipant, ThreadParticipant.thread_id == Thread.id)
+        .where(Thread.id == tid, ThreadParticipant.sub == sub))
+    if thread is None:
+        raise NotFound("找不到這個對話")
+    return thread
+
+
+def _other_sub(session: Session, *, thread: Thread, sub: str) -> str:
+    """1 對 1 對話裡的另一個人。"""
+    return session.scalar(
+        select(ThreadParticipant.sub)
+        .where(ThreadParticipant.thread_id == thread.id, ThreadParticipant.sub != sub))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 寫入
+# ═══════════════════════════════════════════════════════════════════════
+def _append(session: Session, *, thread: Thread, sender_sub: str, recipient_sub: str, body: str) -> Message:
+    """寫一則訊息,並讓兩邊的對話都重新出現在列表上。
+
+    副作用: INSERT 一列 `message`;UPDATE 兩列 `thread_participant.hidden_at = NULL`
+    🔴 `source_app`、`action_url` 一律空 —— 人對人訊息不接受連結(五條件 3;資料庫 CHECK 再擋一次)。
+    🔴 一律經 `repo.create_message`:那是 `Message` 唯一的構造點
+       (`tests/test_security.py::test_message_is_only_constructed_in_repo_create_message`)——
+       多開一條寫入路徑,「`action_url` 一律驗過」就只剩一句話。
+    """
+    from app.repo import create_message
+
+    msg = create_message(
+        session, recipient_sub=recipient_sub, sender_sub=sender_sub, category=CATEGORY_DIRECT,
+        subject=subject_from_body(body), body=body, action_url=None, source_app=None,
+        thread_id=thread.id,
+    )
+    # 計畫書 §3.1:隱藏只影響本人列表,新訊息到就回來(兩邊都清:寄件人自己隱藏過也一樣)
+    session.execute(
+        update(ThreadParticipant)
+        .where(ThreadParticipant.thread_id == thread.id, ThreadParticipant.hidden_at.is_not(None))
+        .values(hidden_at=None))
+    session.flush()
+    return msg
+
+
+def start_thread(session: Session, *, sender_sub: str, recipient_sub: str | None,
+                 body: str | None) -> tuple[Thread, Message]:
+    """對某人開對話(已有就沿用同一串)+ 第一則訊息。
+
+    參數: sender_sub — **token 的 sub**;recipient_sub — 表單送來的收件人;body — 內文
+    回傳: (Thread, Message)
+    副作用: 可能 INSERT `thread` 一列 + `thread_participant` 兩列;INSERT `message` 一列;寫 log
+    錯誤: 內文不合法 400 → 收件人不能收 400 → 超過額度 429(依此順序;任何一項不過都**零寫入**)
+
+    🔴 驗證全部在任何 `session.add` **之前**(同 `repo.create_message` 的理由)。
+    ⚠ 並發的兩個「開對話」:第二個撞 `pair_key` 唯一鍵 → 退回 savepoint 改用已存在的那一串,
+      不讓使用者看到 500(兩人同時點對方是真的會發生的事)。
+    """
+    text = validate_body(body)
+    recipient = check_recipient(session, sender_sub=sender_sub, recipient_sub=recipient_sub)
+    key = pair_key(sender_sub, recipient)
+    thread = session.scalar(select(Thread).where(Thread.pair_key == key))
+    _check_rate(session, sub=sender_sub, new_thread=thread is None)
+
+    created = False
+    if thread is None:
+        try:
+            with session.begin_nested():
+                thread = Thread(kind=THREAD_KIND_DIRECT, pair_key=key, created_by_sub=sender_sub,
+                                created_at=_now())
+                session.add(thread)
+                session.flush()
+                now = _now()
+                session.add_all([
+                    ThreadParticipant(thread_id=thread.id, sub=sender_sub, joined_at=now),
+                    ThreadParticipant(thread_id=thread.id, sub=recipient, joined_at=now),
+                ])
+                session.flush()
+            created = True
+        except IntegrityError:
+            thread = session.scalar(select(Thread).where(Thread.pair_key == key))
+            if thread is None:   # 唯一鍵以外的完整性錯誤:不吞
+                raise
+
+    msg = _append(session, thread=thread, sender_sub=sender_sub, recipient_sub=recipient, body=text)
+    if created:
+        log_event("thread_started", thread_id=str(thread.id), sub=sender_sub, recipient_sub=recipient)
+    else:
+        log_event("message_sent", thread_id=str(thread.id), sub=sender_sub, recipient_sub=recipient)
+    return thread, msg
+
+
+def send_in_thread(session: Session, *, thread_id, sender_sub: str, body: str | None) -> Message:
+    """在既有對話裡寄一則。
+
+    參數: thread_id — 路徑上的 id(字串或 UUID);sender_sub — **token 的 sub**;body — 內文
+    回傳: Message
+    副作用: INSERT `message` 一列;清兩邊的 `hidden_at`;寫 log `message_sent`
+    錯誤: 不是參與者 404 → 內文 400 → 對方已不能收 400(舊對話仍可讀,但不能再寄)→ 額度 429
+    🔴 404 判在**最前面**:非參與者連「內文不合法」都不該看到 —— 那會告訴他這串存在。
+    """
+    thread = _thread_for(session, thread_id=thread_id, sub=sender_sub)
+    text = validate_body(body)
+    other = _other_sub(session, thread=thread, sub=sender_sub)
+    recipient = check_recipient(session, sender_sub=sender_sub, recipient_sub=other)
+    _check_rate(session, sub=sender_sub, new_thread=False)
+    msg = _append(session, thread=thread, sender_sub=sender_sub, recipient_sub=recipient, body=text)
+    log_event("message_sent", thread_id=str(thread.id), sub=sender_sub, recipient_sub=recipient)
+    return msg
+
+
+def open_thread(session: Session, *, thread_id, sub: str,
+                limit: int = CONVERSATION_LIMIT) -> tuple[Thread, list[Message]]:
+    """開啟一串對話:回傳最後 `limit` 則(舊 → 新),並把**寄給我的**標已讀。
+
+    副作用: UPDATE 寄給 `sub` 且未讀的那幾列(`is_read`、`read_at`)
+    錯誤: 不是參與者 → NotFound(404),零寫入
+    🔴 只標 `recipient_sub == sub` 的列:我寄出的那幾則是**對方的**未讀,開啟的人不是收件人。
+    """
+    thread = _thread_for(session, thread_id=thread_id, sub=sub)
+    newest = list(session.scalars(
+        select(Message).where(Message.thread_id == thread.id)
+        .order_by(Message.created_at.desc(), Message.id.desc()).limit(limit)))
+    session.execute(
+        update(Message)
+        .where(Message.thread_id == thread.id, Message.recipient_sub == sub, Message.is_read.is_(False))
+        .values(is_read=True, read_at=_now()))
+    session.flush()
+    return thread, list(reversed(newest))
+
+
+def hide_thread(session: Session, *, thread_id, sub: str) -> None:
+    """只對自己隱藏一串對話(對方不受影響;新訊息到就回來)。
+
+    副作用: UPDATE 一列 `thread_participant.hidden_at`;寫 log `thread_hidden`
+    錯誤: 不是參與者 → NotFound(404),零寫入
+    """
+    thread = _thread_for(session, thread_id=thread_id, sub=sub)
+    session.execute(
+        update(ThreadParticipant)
+        .where(ThreadParticipant.thread_id == thread.id, ThreadParticipant.sub == sub)
+        .values(hidden_at=_now()))
+    session.flush()
+    log_event("thread_hidden", thread_id=str(thread.id), sub=sub)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 讀取
+# ═══════════════════════════════════════════════════════════════════════
+def list_threads(session: Session, *, sub: str) -> list[dict]:
+    """我的對話列表(隱藏的不列):最近有訊息的在上。
+
+    回傳: [{"id", "other_sub", "last_at", "unread"}, ...]
+    副作用: 無(只讀)
+    ⚠ 主旨與內文不在這裡回傳 —— T16c 的列表要顯示最後一則時另外取,
+      讓「列表」這個常被呼叫的查詢不碰內文欄位。
+    """
+    me = select(ThreadParticipant.thread_id).where(
+        ThreadParticipant.sub == sub, ThreadParticipant.hidden_at.is_(None)).subquery()
+    last_at = func.max(Message.created_at).label("last_at")
+    unread = func.sum(
+        case((and_(Message.recipient_sub == sub, Message.is_read.is_(False)), 1), else_=0)).label("unread")
+    rows = session.execute(
+        select(Message.thread_id, last_at, unread)
+        .where(Message.thread_id.in_(select(me.c.thread_id)))
+        .group_by(Message.thread_id)
+        .order_by(last_at.desc())).all()
+    out = []
+    for tid, at, n in rows:
+        other = session.scalar(
+            select(ThreadParticipant.sub)
+            .where(ThreadParticipant.thread_id == tid, ThreadParticipant.sub != sub))
+        out.append({"id": tid, "other_sub": other, "last_at": at, "unread": int(n or 0)})
+    return out
+

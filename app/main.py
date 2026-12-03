@@ -90,6 +90,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         from app.routes_auth import build_auth_router
         from app.routes_business import build_business_router
         from app.routes_inbox import build_inbox_router
+        from app.routes_direct import build_direct_router
         from app.routes_push import build_push_router
         from app.session import SessionStore
 
@@ -106,6 +107,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             settings=settings, oidc=oidc, store=store, clock=now
         ))
         router.include_router(build_inbox_router(settings=settings))
+        # T16a:人對人站內信的表單端點(開對話 / 回覆 / 隱藏);頁面是 T16c
+        router.include_router(build_direct_router(settings=settings))
         router.include_router(build_announcements_router())
         router.include_router(build_publish_page_router(settings=settings))
         router.include_router(build_business_router())
@@ -246,10 +249,17 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "validation_failed": ("送出的內容不完整", "有欄位沒有填或格式不對。請回到原本的頁面重新填寫。"),
         "bad_request": ("送出的內容不正確", "請回到原本的頁面修正後再送出。"),
         "idp_unavailable": ("登入服務暫時連不上", "請過一分鐘再重新登入;持續發生請通知平台管理員。"),
+        # ── T16a:人對人站內信 ──
+        # 🔴 recipient_not_available 的文案**不得**說是哪一種情況(自己 / 停用 / 名冊沒有):
+        #    說了,寄信表單就成了「查某人離職了沒」的工具(`tests/test_direct.py` 釘住)。
+        "recipient_not_available": ("沒辦法寄給這個人", "對方目前無法接收站內信。請回到原本的頁面確認收件人。"),
+        "rate_limited": ("寄送太頻繁", "每人每小時最多開 10 個新對話、寄 60 則訊息。請過一段時間再寄。"),
+        "invalid_characters": ("內容含不允許的字元", "內容裡有看不見的控制字元(常見於從別處複製貼上的文字)。請重新輸入後再送出。"),
     }
     # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
     _STATUS_FALLBACK = {400: "bad_request", 401: "not_authenticated", 404: "not_found",
-                        405: "method_not_allowed", 422: "validation_failed", 503: "idp_unavailable"}
+                        405: "method_not_allowed", 422: "validation_failed", 429: "rate_limited",
+                        503: "idp_unavailable"}
 
     def _wants_html(request) -> bool:
         """這個請求是瀏覽器在看頁面嗎(而不是程式在呼叫 API)。"""
@@ -315,7 +325,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             return _error_page(request, exc.status_code, exc.code, text_key="login_failed")
         # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
         # T26:502 = 平台名冊取不到(對瀏覽器同樣給頁面,寫明「沒有寫入任何資料」)。
-        if exc.status_code in (400, 401, 403, 404, 502, 503) and _wants_html(request):
+        # T16a:429 = 人對人寄送額度用完(對瀏覽器同樣給頁面)。
+        if exc.status_code in (400, 401, 403, 404, 429, 502, 503) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code)
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers

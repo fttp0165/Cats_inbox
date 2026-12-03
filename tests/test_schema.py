@@ -437,3 +437,194 @@ def test_directory_person_has_no_fk_to_app_user(alembic_cfg, pg_engine):
     command.upgrade(alembic_cfg, "head")
     fks = _insp(pg_engine).get_foreign_keys("directory_person")
     assert fks == [], f"🔴 directory_person 有外鍵:{fks}"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 9. T16a:migration `0005`(人對人對話串)
+# ═══════════════════════════════════════════════════════════════════
+T16A_TABLES = ("thread", "thread_participant")
+_A = "11111111-2222-3333-4444-555555555555"
+_B = "22222222-3333-4444-5555-666666666666"
+
+
+def _insert_thread_sql(conn, pair_key: str = f"{_A}:{_B}") -> str:
+    """以 SQL 造一串對話(含兩位參與者),回傳 id。"""
+    from sqlalchemy import text
+
+    tid = str(conn.execute(text(
+        "INSERT INTO thread (id, kind, pair_key, created_by_sub, created_at) "
+        "VALUES (gen_random_uuid(), 'direct', :pk, :a, now()) RETURNING id"
+    ), {"pk": pair_key, "a": _A}).scalar_one())
+    for s in (_A, _B):
+        conn.execute(text(
+            "INSERT INTO thread_participant (thread_id, sub, joined_at) VALUES (:t, :s, now())"
+        ), {"t": tid, "s": s})
+    return tid
+
+
+_INSERT_MSG = (
+    "INSERT INTO message (id, recipient_sub, sender_sub, category, subject, body, action_url, "
+    "source_app, thread_id, is_read, created_at) VALUES (gen_random_uuid(), :to, :frm, :cat, 's', 'b', "
+    ":url, :src, CAST(:tid AS uuid), false, now())"
+)
+
+
+def test_migration_0005_up_down_up(alembic_cfg, pg_engine):
+    """`0005` 建兩張表;降到 `0004` 時兩張表消失、既有 `system` 訊息**一則不少**、`0001`–`0004` 的表留著。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0004")
+    with pg_engine.begin() as conn:
+        _insert_message_sql(conn)
+        _insert_message_sql(conn)
+
+    command.upgrade(alembic_cfg, "head")
+    tables = set(_insp(pg_engine).get_table_names())
+    for t in T16A_TABLES:
+        assert t in tables, f"upgrade 後缺 {t},實得 {sorted(tables)}"
+
+    command.downgrade(alembic_cfg, "0004")
+    tables = set(_insp(pg_engine).get_table_names())
+    for t in T16A_TABLES:
+        assert t not in tables, f"🔴 downgrade 後 {t} 還在——backward 是假的"
+    for t in (*T07_TABLES, *T14A_TABLES, *T26_TABLES, "app_user", "user_role"):
+        assert t in tables, f"🔴 降到 0004 卻把 {t} 也刪了。實得 {sorted(tables)}"
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM message")).scalar_one() == 2, "🔴 降版刪了既有訊息"
+    fks = _insp(pg_engine).get_foreign_keys("message")
+    assert fks == [], f"🔴 降版後 message 還有外鍵:{fks}"
+
+    command.upgrade(alembic_cfg, "head")
+    assert set(T16A_TABLES) <= set(_insp(pg_engine).get_table_names())
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM message")).scalar_one() == 2
+
+
+@pytest.mark.parametrize("case", [
+    # (說明, category, sender, action_url, source_app, 帶 thread_id)
+    ("direct 帶 action_url", "direct", _A, "/inbox/", None, True),
+    ("direct 帶 source_app", "direct", _A, None, "portal", True),
+    ("direct 缺 sender_sub", "direct", None, None, None, True),
+    ("direct 缺 thread_id", "direct", _A, None, None, False),
+    ("system 帶 thread_id", "system", None, None, None, True),
+])
+def test_message_shape_check_rejects_bad_rows(alembic_cfg, pg_engine, case):
+    """🔴 人對人訊息的形狀由**資料庫**再擋一次(五條件 3:人對人不接受 `action_url`)。
+
+    日後任何寫入路徑漏檢都寫不進去。做法同 `test_category_check_rejects_unknown_value`:真的 INSERT。
+    """
+    from alembic import command
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy import text
+
+    _desc, cat, frm, url, src, with_tid = case
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        tid = _insert_thread_sql(conn)
+        # 合法的兩種必須成功(否則下面的「被擋」可能只是 SQL 寫錯)
+        conn.execute(text(_INSERT_MSG), {"to": _B, "frm": _A, "cat": "direct", "url": None, "src": None, "tid": tid})
+        conn.execute(text(_INSERT_MSG), {"to": _B, "frm": None, "cat": "system", "url": "/inbox/",
+                                         "src": "portal", "tid": None})
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(text(_INSERT_MSG), {"to": _B, "frm": frm, "cat": cat, "url": url, "src": src,
+                                             "tid": tid if with_tid else None})
+
+
+def test_message_thread_id_must_point_to_a_thread(alembic_cfg, pg_engine):
+    """`message.thread_id` 有外鍵 → 指向不存在的對話串被擋。"""
+    import uuid
+
+    from alembic import command
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(text(_INSERT_MSG), {"to": _B, "frm": _A, "cat": "direct", "url": None, "src": None,
+                                             "tid": str(uuid.uuid4())})
+
+
+def test_thread_pair_key_is_unique(alembic_cfg, pg_engine):
+    """🔴 同兩人永遠同一串:`pair_key` 重複由資料庫擋(並發的兩個「開對話」不會開出兩串)。"""
+    from alembic import command
+    from sqlalchemy.exc import IntegrityError
+
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        _insert_thread_sql(conn)
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            _insert_thread_sql(conn)
+
+
+def test_thread_kind_check_allows_only_direct(alembic_cfg, pg_engine):
+    from alembic import command
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO thread (id, kind, pair_key, created_by_sub, created_at) "
+                "VALUES (gen_random_uuid(), 'group', 'x:y', 'x', now())"
+            ))
+
+
+def test_thread_participant_has_no_fk_to_app_user(alembic_cfg, pg_engine):
+    """收件人多半沒登入過本服務:`thread_participant.sub` **不得**有外鍵到 `app_user`(同 `message.recipient_sub`)。"""
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    fks = _insp(pg_engine).get_foreign_keys("thread_participant")
+    assert [f["referred_table"] for f in fks] == ["thread"], f"thread_participant 的外鍵不對:{fks}"
+
+
+def test_0005_indexes_exist(alembic_cfg, pg_engine):
+    """計畫書 §3.1 的三個索引:對話內容排序、速率計數、我參與的對話。"""
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    insp = _insp(pg_engine)
+    msg = {tuple(i["column_names"]) for i in insp.get_indexes("message")}
+    assert ("thread_id", "created_at") in msg
+    assert ("sender_sub", "created_at") in msg
+    part = {tuple(i["column_names"]) for i in insp.get_indexes("thread_participant")}
+    assert ("sub",) in part
+
+
+@pytest.mark.parametrize("bad_row", [
+    "direct 沒有 thread_id(0.1.7 的 T28 可以顯示,但沒有任何寫入路徑)",
+    "system 帶 thread_id",
+])
+def test_0005_aborts_without_changes_when_existing_rows_break_the_new_rules(alembic_cfg, pg_engine, bad_row):
+    """🔴 既有列違反新約束 → upgrade **中止**,零變更(不 UPDATE、不刪、不建表、版本停在 0004)。
+
+    不中止的話,PostgreSQL 加 CHECK 會失敗在半途(視交易設定可能留下半套 schema),
+    或者有人為了讓它過而「先把那幾列改掉」—— 那是動資料,要另立計畫。
+    """
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0004")
+    with pg_engine.begin() as conn:
+        if bad_row.startswith("direct"):
+            conn.execute(text(
+                "INSERT INTO message (id, recipient_sub, sender_sub, category, subject, body, created_at) "
+                "VALUES (gen_random_uuid(), 'b', 'a', 'direct', 's', 'b', now())"))
+        else:
+            conn.execute(text(
+                "INSERT INTO message (id, recipient_sub, category, subject, body, thread_id, created_at) "
+                "VALUES (gen_random_uuid(), 'b', 'system', 's', 'b', gen_random_uuid(), now())"))
+
+    with pytest.raises(Exception, match="0005"):
+        command.upgrade(alembic_cfg, "head")
+
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0004"
+        assert conn.execute(text("SELECT count(*) FROM message")).scalar_one() == 1
+    tables = set(_insp(pg_engine).get_table_names())
+    assert not (set(T16A_TABLES) & tables), f"🔴 中止了卻留下新表:{sorted(set(T16A_TABLES) & tables)}"
