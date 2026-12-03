@@ -1,8 +1,8 @@
 # cats-inbox v0.1.8 Release 內容
 
 **建立日期:** 2026-12-03 15:54
-**最後更新:** 2026-12-03 15:54
-**版本:** v1.0
+**最後更新:** 2026-12-03 16:02
+**版本:** v1.1
 
 > 貼到 GitHub Release 頁用。在 GitHub 上打開本檔,區塊右上角有複製鈕。
 > 🔴 Release 頁的 **Choose a tag** 一律從下拉選單點**已存在的** tag(命令列 `git tag -a` 推上的);不要打字新建(發版 SOP §2、§5 第 7 項)。
@@ -38,11 +38,13 @@ v0.1.8 — 頁尾顯示版本;角色後台:不列停用、批次啟用、篩選�
 
 ## 測試
 - 文件層 **86** + pytest **424**(本版新增 42:T29 3、T30–T33 39);本機 PostgreSQL **424 passed / 0 skipped**。
-- CI(PostgreSQL 15.8):⬜ tag 所在 commit 的 run 編號待回填。
+- CI(PostgreSQL 15.8):tag 所在的 `c644664`:`ci #118` ✅ —— 文件層 86 過 / 0 敗、**424 passed**、無 skipped 行。
+- 映像:`release-image #9` ✅(版本一致性、建置、冒煙 health 回 `0.1.8`、推送);GHCR 匿名拉 `0.1.8` manifest 回 200,無 `latest`。
 ````
 
 ## 版本歷史
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.1 | 2026-12-03 | Benny | 回填 CI:`ci #118` ✅(86 + 424)、`release-image #9` ✅、GHCR 匿名 200 |
 | v1.0 | 2026-12-03 | Benny | 初版(與版號同一批 commit;CI run 編號待回填) |
