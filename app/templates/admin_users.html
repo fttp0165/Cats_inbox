@@ -40,7 +40,7 @@
     <span>
       {% if not auto_grant_reader %}自動授 <code>reader</code> 已關閉(portal 已撤回核可,或本地刻意關閉);新帳號首登會看到待開通頁。<br>{% endif %}
       顯示名稱僅為快取副本,非真相來源;真相在 Keycloak。「—」表示沒有快取值(不即時查 IdP)。
-      按一下角色即切換啟用 / 停用。
+      按「停用」/「啟用」即生效(不能停用自己的管理員角色)。
     </span>
   </div>
 
@@ -73,9 +73,11 @@
                 <input type="hidden" name="sub" value="{{ row.sub }}">
                 <input type="hidden" name="role" value="{{ r }}">
                 <input type="hidden" name="enabled" value="{{ '0' if on else '1' }}">
-                {# 按鈕文字是**現在的狀態**;hover 時才變成要做的動作(停用變紅) #}
+                {# T20:按鈕寫**動作**(停用 / 啟用),狀態另以文字標示。原本按鈕文字是狀態(「已啟用」),
+                   看起來像徽章、一按就生效(A11Y-07)。顏色(is-on / is-off)仍表示現在的狀態。 #}
+                <span class="role-state">{{ '啟用中' if on else '未啟用' }}</span>
                 <button type="submit" class="role-toggle {{ 'is-on' if on else 'is-off' }}"
-                        title="{{ '點一下停用 ' ~ r if on else '點一下啟用 ' ~ r }}">{{ '已啟用' if on else '未啟用' }}</button>
+                        aria-label="{{ ('停用 ' if on else '啟用 ') ~ r ~ '(' ~ row.sub ~ ')' }}">{{ '停用' if on else '啟用' }}</button>
               </form>
             </td>
             {% endfor %}
@@ -86,10 +88,16 @@
     </div>
     <form class="table-foot row g-2 align-items-center" method="post" action="{{ base_path }}/admin/users/purge-display-names">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {# T20:整批清除要明確勾選(原本「留空即整批」);兩個輸入都有 label(A11Y-07) #}
       <div class="col-sm-7 col-md-5">
-        <input class="form-control form-control-sm" type="text" name="sub" placeholder="sub(留空 = 整批清除)">
+        <label class="form-label small mb-1" for="purge-sub">只清一個人(填 sub)</label>
+        <input class="form-control form-control-sm" type="text" id="purge-sub" name="sub" placeholder="sub">
       </div>
-      <div class="col-auto">
+      <div class="col-auto form-check mt-3">
+        <input class="form-check-input" type="checkbox" id="purge-all" name="confirm_all" value="1">
+        <label class="form-check-label small" for="purge-all">確認清除<strong>所有人</strong>的顯示名稱快取</label>
+      </div>
+      <div class="col-auto mt-3">
         <button type="submit" class="btn btn-sm btn-outline-secondary btn-ghost">清除顯示名稱快取</button>
       </div>
       <div class="col-12 col-md form-text m-0">契約 §4.2a L1 第 7 條要求的整批清除工具。</div>

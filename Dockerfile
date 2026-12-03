@@ -39,6 +39,9 @@ COPY --chown=appuser:appuser app/ ./app/
 #      這種狀況不可能發生。
 COPY --chown=appuser:appuser alembic.ini ./
 COPY --chown=appuser:appuser alembic/ ./alembic/
+# T20:維運工具(救回管理員、清除顯示名稱快取)要能在正式機的容器裡跑 ——
+#   它們被需要的時刻,往往正是沒有人登得進後台的時候(SIS-10:原本不在映像內)。
+COPY --chown=appuser:appuser tools/ ./tools/
 
 USER appuser
 

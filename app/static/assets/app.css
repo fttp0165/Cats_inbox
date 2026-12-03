@@ -209,6 +209,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .role-toggle:hover { border-color: var(--brand); color: var(--brand-ink); }
 .role-toggle.is-on:hover { background: #fdecec; color: var(--red); border-color: #f1c0c0; }
 .role-toggle.is-on:hover::before { background: var(--red); }
+/* T20:角色狀態另以文字標示,按鈕只寫動作(#57606a 對白底 6.3:1,過 WCAG AA) */
+.role-state { display: block; font-size: .78rem; color: #57606a; margin-bottom: 2px; }
 .table-foot { padding: .9rem 1rem; border-top: 1px solid var(--line); background: #fbfcfe; }
 
 /* ── 置中卡片(待開通 / 已登出)─────────────────────────────────────── */

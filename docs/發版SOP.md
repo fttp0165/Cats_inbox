@@ -1,8 +1,8 @@
 # cats-inbox 發版 SOP
 
 **建立日期:** 2026-08-25 17:05
-**最後更新:** 2026-11-27 11:13
-**版本:** v1.9
+**最後更新:** 2026-12-03 09:22
+**版本:** v1.10
 **適用範圍:** cats-inbox 的每一次發版(打 tag → 建映像 → VM 換版)
 **權威依據:** 憲法**第八條**(發版儀式)+ 平台紅線(不用 `latest`、不在正式機建置)
 
@@ -268,10 +268,33 @@ sudo docker exec cats-inbox-pg psql -U cats_inbox -d cats_inbox -c '\dt'
 
 ---
 
+## 6. 管理員被鎖在門外(T20 起)
+
+**症狀:** 角色後台 `/inbox/admin/users` 對所有人都是 403,沒有任何人還有 `admin`。
+**為什麼重新登入救不回來:** bootstrap 清單走的 `grant_role` **刻意不復活**已停用的角色(否則停用在任何自動路徑上都無效)。
+**T20 起的防線:** 介面已擋「停用自己的 admin」;這一節處理介面擋不到的情況(直接改庫、舊版留下的狀態)。
+⚠ 救回工具 `tools/grant_admin.py` **自 `0.1.5` 起**才在映像裡(T20 把 `tools/` 帶進映像)。
+
+1. 🔴 先備份(憲法附則:動正式庫前必先備份)—— `ops/backup.sh`(T22)。
+2. 先 dry-run 看會做什麼,再實際執行。`貼sub` 換成要救回的那個人的完整 sub(他在待開通頁或頁尾 title 看得到):
+
+> 🖥️ **在哪執行:** Cats VM(ssh 進去)· 工作目錄 /opt/cats-inbox
+
+```bash
+sudo docker exec cats-inbox-api python3 tools/grant_admin.py --sub 貼sub --dry-run
+sudo docker exec cats-inbox-api python3 tools/grant_admin.py --sub 貼sub
+```
+
+3. 成功時印 `✅ … 的 admin 已啟用(變更 1 列…)`;**查無此人**表示 sub 打錯或對方從沒登入過 —— 工具不會憑空建出一個管理員。
+4. 請那個人**重新整理**後台頁(角色每次請求都查資料庫,不必重新登入)。
+
+---
+
 ## 版本歷史
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.10 | 2026-12-03 | Benny | **新增 §6「管理員被鎖在門外」**(T20):救回工具 `tools/grant_admin.py`(先 dry-run、對象須已存在、印出變更數);bootstrap 清單救不回被停用的 admin 的原因寫明 |
 | v1.9 | 2026-11-27 | Benny | **§2 補 D07 之後的兩條規矩**。①「要不要把發版基準併回」原標待決,Benny 2026-11-27 回「併」,兩條工作分支已併回預設分支 —— **預設值是對的,比提醒人改預設值可靠**(v1.8 的處置是「tag 一律由命令列指定 commit」,有效但仍靠人記得)。②🔴 **版本號相同不代表內容相同**:一致性檢查只比版本號,而同一個常數可以出現在好幾個 commit 上;整併後若頂端仍是 `0.1.4`,從 UI 發 `v0.1.4` 會**通過**檢查並建出帶 migration `0003` 的映像,而備好的說明寫「無 migration」。新增打 tag 之後的兩行驗證:`git rev-list -n1 <tag>` 對 commit、`git ls-tree <tag> alembic/versions/` 對 migration |
 | v1.8 | 2026-11-11 | Benny | **§5 第 7 項加嚴:tag 一律由命令列指定 commit**。`v0.1.3` 在 UI 上「手選 Target」的提醒下照樣落在預設分支,第二次證明那一格不能靠人記得 |
 | v1.7 | 2026-11-11 | Benny | **§5 新增第 7 項:驗映像真的在 GHCR**。`v0.1.2` 的 Release 頁存在、四段齊,而 tag 指到預設分支上的舊 commit,建置在一致性檢查失敗、沒有映像,28 天沒人發現 —— 第 6 項只驗頁面存在,擋不住這一種 |

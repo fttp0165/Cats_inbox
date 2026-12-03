@@ -23,6 +23,7 @@ from app.authz import (
     ALL_ROLES,
     CAP_MANAGE_ROLES,
     CAP_MANAGE_SOURCES,
+    ROLE_ADMIN,
     ROLE_READER,
     require_capability,
 )
@@ -113,10 +114,20 @@ def build_admin_router(*, settings) -> APIRouter:
         if role not in ALL_ROLES:
             raise OidcError(400, "unknown_role", f"未知角色:{role}")
         want = enabled == "1"
+        # T20:不能停用**自己的** admin。🔴 一鍵就失去後台,而 bootstrap 清單走的 `grant_role`
+        #   刻意不復活已停用的角色 —— 重新登入也救不回來,唯一的路是對正式庫下 SQL(UXF-03、SAZ-01)。
+        #   ⚠ 不另寫「最後一位 admin」的檢查:能呼叫這裡的人本身必須是 admin,所以「停用最後一位」
+        #     只可能是「停用自己」—— 已由這一條擋下(見 T20 dev-log〈與計畫書的差異〉)。
+        if role == ROLE_ADMIN and not want and sub == actor_sub:
+            raise OidcError(400, "cannot_disable_own_admin", "不能停用自己的管理員角色;請由另一位管理員操作")
 
-        from app.repo import grant_role, set_role_enabled
+        from app.repo import get_user, grant_role, set_role_enabled
 
         with session_scope() as db:
+            # T20:對象必須是本地已存在的人。原本對不存在的 sub 也回成功並記一筆稽核,
+            #   在 PostgreSQL 上則是外鍵違反 → 500(SDP-06)。
+            if get_user(db, sub) is None:
+                raise OidcError(404, "user_not_found", "本地查無此人(對方要先登入過一次)")
             if want:
                 # 先確保那一列存在,再明確啟用 —— `grant_role` 刻意不會復活
                 # 已停用的角色(見其 docstring),所以這裡要兩步。
@@ -131,6 +142,7 @@ def build_admin_router(*, settings) -> APIRouter:
     @router.post("/users/purge-display-names", include_in_schema=False)
     def purge(
         sub: str = Form(""),
+        confirm_all: str = Form(""),
         _csrf=Depends(require_csrf),
         identity=Depends(require_capability(CAP_MANAGE_ROLES)),
     ):
@@ -147,6 +159,11 @@ def build_admin_router(*, settings) -> APIRouter:
            而成功時只是一個 303,管理員下一次看清單才會發現。
         """
         actor_sub, _roles = identity
+        sub = sub.strip()
+        # T20:整批清除要**明確勾選**。原本「留空即整批」—— 忘了填、或填完被瀏覽器自動清掉,
+        #   都會變成清掉所有人的快取,而成功時只是一個 303(UXF-04、A11Y-07)。
+        if not sub and confirm_all != "1":
+            raise OidcError(400, "confirm_required", "整批清除須勾選「確認清除所有人」")
         from app.repo import purge_display_names
 
         with session_scope() as db:
