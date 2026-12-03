@@ -49,6 +49,11 @@ def _session_from_tokens(oidc, clock, tokens: dict, *, previous: SessionData) ->
         id_token=id_token,
         access_expires_at=clock() + float(tokens.get("expires_in", 300)),
         created_at=previous.created_at,
+        # T08e:顯示用欄位**沿用登入當下的值**,不從續期的 claims 重取 —— 理由同上方
+        #   `name` 的註解(寫入路徑只有一條);改名要下次登入才反映。
+        username=previous.username,
+        name=previous.name,
+        name_zh=previous.name_zh,
     )
 
 
@@ -69,6 +74,9 @@ def resolve_session(request: Request) -> tuple[str, SessionData]:
         raise OidcError(401, "not_authenticated", "無有效 session")
 
     if data.access_expires_at - clock() > REFRESH_MARGIN_SECONDS:
+        # T08e:讓共用版面的 context processor 拿得到「這個人是誰」(頁尾的登入身分)。
+        #   放在 request.state 而不是讓每個 router 多傳一個參數 —— 見 `app/templating.py`。
+        request.state.session = data
         return key, data
 
     if not data.refresh_token:
@@ -87,6 +95,7 @@ def resolve_session(request: Request) -> tuple[str, SessionData]:
     refreshed = _session_from_tokens(oidc, clock, tokens, previous=data)
     store.replace(key, refreshed)
     log_event("oidc_refreshed", sub=refreshed.sub)
+    request.state.session = refreshed   # T08e:同上(續期之後放新的那一份)
     return key, refreshed
 
 

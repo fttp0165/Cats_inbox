@@ -17,21 +17,84 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy import select
 
 from app.templating import make_templates, nav_context
 from app.authz import (
     ALL_ROLES,
     CAP_MANAGE_ROLES,
     CAP_MANAGE_SOURCES,
+    ROLE_ADMIN,
     ROLE_READER,
     require_capability,
 )
 from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
-from app.models import SOURCE_LABEL_MAX, AppUser
+from app.models import SOURCE_LABEL_MAX, AppUser, DirectoryPerson
 from app.oidc import OidcError, log_event
 from app.s2s import SCOPE_NOTIFICATION_PUSH
 from app.validation import BadRequest, NotFound, iso_utc
+
+# T26:共用帳號不得持有的角色(計畫書 §3.4,Benny 2026-12-03 核可)。
+#   理由:共用帳號背後不只一個人,稽核在它身上不成立(portal 憲法 OIDC 紅線第 4 例外);
+#   管理角色與發布公告必須認得到「是誰」。`reader` 照常;`sender` 依優化計畫書 §5.2 留到 M6。
+SHARED_ACCOUNT_FORBIDDEN_ROLES = ("admin", "announcer")
+
+# T26:所有人列表的篩選(GET `show=`;值都不是個資)
+USER_FILTERS = {
+    "all": "全部",
+    "logged_in": "登入過",
+    "never": "未登入過",
+    "shared": "共用帳號",
+    "disabled": "已停用",
+}
+
+
+def _merge_people(people: dict, users: dict) -> list[dict]:
+    """把平台名冊與本地使用者以 `sub` 合併成列表的每一列(T26 計畫書 §3.3)。
+
+    參數: people — `{sub: DirectoryPerson}`;users — `{sub: AppUser}`
+    回傳: list[dict](排序:部門 → 帳號 → sub;沒有部門的排最後)
+    副作用: 無(只讀已載入的物件)
+
+    ⚠ 只在名冊上的人 = 沒登入過本服務;只在本地的人 = 名冊沒同步過、或已不在名冊上。
+    """
+    rows = []
+    for sub in people.keys() | users.keys():
+        person, user = people.get(sub), users.get(sub)
+        rows.append({
+            "sub": sub,
+            "username": person.username if person else "",
+            "name_zh": person.name_zh if person else None,
+            "name": person.name if person else None,
+            "org_label": person.org_label if person else None,
+            "in_directory": person is not None,
+            "present": bool(person and person.present),
+            "platform_enabled": person.enabled if person else None,
+            "shared": bool(person and person.shared),
+            "is_local": user is not None,
+            "is_active": user.is_active if user else True,
+            "last_login_at": user.last_login_at if user else None,
+            # 沒有快取值就是沒有——不回退去查 IdP(見模組 docstring 約束②)
+            "display_name": (user.display_name if user else None) or "—",
+            "display_name_updated_at": user.display_name_updated_at if user else None,
+            "roles": {r.role: r.enabled for r in user.roles} if user else {},
+        })
+    rows.sort(key=lambda r: (r["org_label"] is None, r["org_label"] or "", r["username"] or "~", r["sub"]))
+    return rows
+
+
+def _filtered(rows: list[dict], show: str) -> list[dict]:
+    """套用篩選;未知的值當作「全部」(不回錯:這只是畫面偏好)。"""
+    if show == "logged_in":
+        return [r for r in rows if r["last_login_at"] is not None]
+    if show == "never":
+        return [r for r in rows if r["last_login_at"] is None]
+    if show == "shared":
+        return [r for r in rows if r["shared"]]
+    if show == "disabled":
+        return [r for r in rows if r["platform_enabled"] is False or not r["is_active"]]
+    return rows
 
 
 def build_admin_router(*, settings) -> APIRouter:
@@ -46,32 +109,40 @@ def build_admin_router(*, settings) -> APIRouter:
     templates = make_templates()
 
     @router.get("/users", response_class=HTMLResponse, include_in_schema=False)
-    def users(request: Request, identity=Depends(require_capability(CAP_MANAGE_ROLES))):
-        """使用者清單 + 角色開關。
+    def users(request: Request, show: str = "all",
+              identity=Depends(require_capability(CAP_MANAGE_ROLES))):
+        """所有人列表(平台名冊 ∪ 本地使用者)+ 角色開關(T26 起;原為只列登入過的人)。
 
+        參數: show — 篩選(`USER_FILTERS` 之一;未知值 = 全部)
         回傳: 200 HTML
         副作用: 讀資料庫
         錯誤: 未登入 → 401;非 admin → 403
+
+        🔴 名冊只用於**顯示**與「先派角色」的前置檢查;授權仍只看 `user_role`(計畫書 §3.2)。
         """
+        from app.directory import last_sync
+
         sub, roles = identity
+        show = show if show in USER_FILTERS else "all"
         with session_scope() as db:
-            rows = []
-            for user in db.query(AppUser).order_by(AppUser.created_at).all():
-                rows.append(
-                    {
-                        "sub": user.sub,
-                        # 沒有快取值就是沒有——不回退去查 IdP(見模組 docstring 約束②)
-                        "display_name": user.display_name or "—",
-                        "display_name_updated_at": user.display_name_updated_at,
-                        "is_active": user.is_active,
-                        "roles": {r.role: r.enabled for r in user.roles},
-                    }
-                )
+            people = {p.sub: p for p in db.scalars(select(DirectoryPerson))}
+            users_by_sub = {u.sub: u for u in db.query(AppUser).all()}
+            all_rows = _merge_people(people, users_by_sub)
+            run = last_sync(db)
+            sync = None if run is None else {
+                "synced_at": run.synced_at, "actor_sub": run.actor_sub, "total": run.total,
+            }
+        rows = _filtered(all_rows, show)
         return templates.TemplateResponse(
             request=request,
             name="admin_users.html",
             context={
                 "rows": rows,
+                "total_rows": len(all_rows),
+                "show": show,
+                "filters": USER_FILTERS,
+                "sync": sync,
+                "shared_forbidden": SHARED_ACCOUNT_FORBIDDEN_ROLES,
                 "all_roles": ALL_ROLES,
                 "base_path": settings.base_path,
                 "auto_grant_reader": settings.auto_grant_reader,
@@ -113,10 +184,35 @@ def build_admin_router(*, settings) -> APIRouter:
         if role not in ALL_ROLES:
             raise OidcError(400, "unknown_role", f"未知角色:{role}")
         want = enabled == "1"
+        # T20:不能停用**自己的** admin。🔴 一鍵就失去後台,而 bootstrap 清單走的 `grant_role`
+        #   刻意不復活已停用的角色 —— 重新登入也救不回來,唯一的路是對正式庫下 SQL(UXF-03、SAZ-01)。
+        #   ⚠ 不另寫「最後一位 admin」的檢查:能呼叫這裡的人本身必須是 admin,所以「停用最後一位」
+        #     只可能是「停用自己」—— 已由這一條擋下(見 T20 dev-log〈與計畫書的差異〉)。
+        if role == ROLE_ADMIN and not want and sub == actor_sub:
+            raise OidcError(400, "cannot_disable_own_admin", "不能停用自己的管理員角色;請由另一位管理員操作")
 
-        from app.repo import grant_role, set_role_enabled
+        from app.directory import person_of
+        from app.repo import create_user_for_pre_grant, get_user, grant_role, set_role_enabled
 
+        pre_granted = False
         with session_scope() as db:
+            # T26:名冊上的狀態只擋「**啟用**」—— 停用角色永遠放行(收權不該被任何前置條件卡住)。
+            person = person_of(db, sub)
+            if want and person is not None:
+                if not person.enabled:
+                    # 🔴 平台上已停用(多半是離職)的人不得再被授任何角色
+                    raise BadRequest("person_disabled", "平台上已停用的帳號不能授角色")
+                if person.shared and role in SHARED_ACCOUNT_FORBIDDEN_ROLES:
+                    raise BadRequest("shared_account_not_allowed",
+                                     "共用帳號不得持有 admin / announcer(背後不只一個人,稽核不成立)")
+            # T20:對象必須是本地已存在的人。原本對不存在的 sub 也回成功並記一筆稽核,
+            #   在 PostgreSQL 上則是外鍵違反 → 500(SDP-06)。
+            # T26:例外 = 名冊上有、啟用中、仍在名冊裡 → 先建本地列再派(「對未登入的人先派角色」)。
+            if get_user(db, sub) is None:
+                if not (want and person is not None and person.present):
+                    raise OidcError(404, "user_not_found", "本地與平台名冊都查無此人")
+                create_user_for_pre_grant(db, sub)
+                pre_granted = True
             if want:
                 # 先確保那一列存在,再明確啟用 —— `grant_role` 刻意不會復活
                 # 已停用的角色(見其 docstring),所以這裡要兩步。
@@ -125,12 +221,78 @@ def build_admin_router(*, settings) -> APIRouter:
             else:
                 set_role_enabled(db, sub, role, enabled=False)
 
-        log_event("role_changed", actor=actor_sub, target=sub, role=role, enabled=want)
+        log_event("role_changed", actor=actor_sub, target=sub, role=role, enabled=want,
+                  via="pre_grant" if pre_granted else "admin")
+        return RedirectResponse(f"{settings.base_path}/admin/users", status_code=303)
+
+    # ══════════════════════════════════════════════════════════════════
+    # T26:名冊同步的預覽與寫入(發起 step-up 的按鈕在 `routes_auth`,因為它要開 OIDC 交易)
+    # ══════════════════════════════════════════════════════════════════
+    def _my_preview(request: Request, sub: str):
+        """取本 session、本人的預覽;沒有或逾時 → 404(🔴 換了人也是 404,不洩漏別人有沒有預覽)。"""
+        from app.csrf import session_key_of
+
+        preview = request.app.state.session_store.get_preview(session_key_of(request))
+        if preview is None or preview.actor_sub != sub:
+            raise OidcError(404, "directory_preview_gone", "名冊預覽不存在或已逾時")
+        return preview
+
+    @router.get("/directory/preview", response_class=HTMLResponse, include_in_schema=False)
+    def directory_preview(request: Request, identity=Depends(require_capability(CAP_MANAGE_ROLES))):
+        """名冊預覽:新增 / 異動 / 消失 / 停用 / 共用帳號的數字與名單(寫入前最後一眼)。
+
+        回傳: 200 HTML
+        副作用: 無(🔴 預覽階段**不寫資料庫**)
+        錯誤: 非 admin → 403;沒有預覽或已逾時 → 404
+        """
+        sub, roles = identity
+        preview = _my_preview(request, sub)
+        return templates.TemplateResponse(
+            request=request,
+            name="admin_directory_preview.html",
+            context={
+                "p": preview,
+                "base_path": settings.base_path,
+                "sub": sub,
+                **nav_context(roles, active="admin"),
+                "csrf_token": csrf_token_for(request),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/directory/commit", include_in_schema=False)
+    def directory_commit(
+        request: Request,
+        identity=Depends(require_capability(CAP_MANAGE_ROLES)),
+        _csrf=Depends(require_csrf),
+    ):
+        """把預覽那一份名冊寫入。
+
+        回傳: 303 回所有人列表
+        副作用: 🔴 **寫資料庫**(`app.directory.apply_snapshot`);預覽用過即丟
+        錯誤: 非 admin → 403(能力在 CSRF 之前);CSRF 不符 → 403;預覽不在 / 逾時 → 404
+
+        🔴 log 只記操作者 `sub` 與數字 —— 名冊的姓名、帳號、部門一律不進 log(本專案紅線)。
+        """
+        from datetime import datetime, timezone
+
+        from app.csrf import session_key_of
+        from app.directory import apply_snapshot
+
+        actor_sub, _roles = identity
+        preview = _my_preview(request, actor_sub)
+        with session_scope() as db:
+            counts = apply_snapshot(db, preview.snapshot, actor_sub=actor_sub,
+                                    now=datetime.now(timezone.utc))
+        request.app.state.session_store.drop_preview(session_key_of(request))
+        log_event("directory_synced", actor=actor_sub, total=counts["total"], added=counts["added"],
+                  disabled=counts["disabled"], changed=counts["changed"], gone=counts["gone"])
         return RedirectResponse(f"{settings.base_path}/admin/users", status_code=303)
 
     @router.post("/users/purge-display-names", include_in_schema=False)
     def purge(
         sub: str = Form(""),
+        confirm_all: str = Form(""),
         _csrf=Depends(require_csrf),
         identity=Depends(require_capability(CAP_MANAGE_ROLES)),
     ):
@@ -147,6 +309,11 @@ def build_admin_router(*, settings) -> APIRouter:
            而成功時只是一個 303,管理員下一次看清單才會發現。
         """
         actor_sub, _roles = identity
+        sub = sub.strip()
+        # T20:整批清除要**明確勾選**。原本「留空即整批」—— 忘了填、或填完被瀏覽器自動清掉,
+        #   都會變成清掉所有人的快取,而成功時只是一個 303(UXF-04、A11Y-07)。
+        if not sub and confirm_all != "1":
+            raise OidcError(400, "confirm_required", "整批清除須勾選「確認清除所有人」")
         from app.repo import purge_display_names
 
         with session_scope() as db:

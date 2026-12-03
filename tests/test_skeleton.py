@@ -118,6 +118,18 @@ def test_healthcheck_and_restart_policy(compose, service):
     assert svc.get("restart"), f"{service} 缺 restart policy"
 
 
+
+@pytest.mark.parametrize("service", [API_SERVICE, PG_SERVICE])
+def test_container_logs_are_size_capped(compose, service):
+    """T24:每個容器的 log 都要有大小上限(SDP-04、SIS-06)。
+
+    🔴 VM 的磁碟與 PLM / AES_KEY 正式站**共用**;Docker 預設 json-file 驅動不設上限,
+       本服務的 log 長滿磁碟時**壞的是別人**,而本服務的健康檢查照樣綠。
+    """
+    opts = (compose["services"][service].get("logging") or {}).get("options") or {}
+    assert opts.get("max-size"), f"{service} 缺 logging.options.max-size(log 會無限長大)"
+    assert opts.get("max-file"), f"{service} 缺 logging.options.max-file(輪替檔數沒有上限)"
+
 def test_pg_has_named_volume(compose):
     """DB 必須有具名 volume,否則重建即資料全失。"""
     assert compose["services"][PG_SERVICE].get("volumes")

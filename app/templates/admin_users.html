@@ -1,4 +1,4 @@
-{# 角色後台(T05;T08c 改用共用版面)。需 `admin` 能力。
+{# 角色後台 = 所有人列表(T05;T08c 改用共用版面;T26 改為「平台名冊 ∪ 本地使用者」)。需 `admin` 能力。
 
    🔴 **每一個 `<form>` 都必須帶 `csrf_token` 的 hidden input**(T10b)。
       少了它後端一律 403,症狀像「後台壞了」;`tests/test_csrf.py` 是列舉式守門
@@ -8,7 +8,9 @@
       原本整頁橫向捲動(2026-10-08 實測 scrollWidth 524);包起來之後只有表格自己捲。
       `tests/test_templates_bootstrap.py` 釘住。
 
-   🔴 零 JavaScript(CSP 無 `script-src`),所以角色開關是**純表單**(POST + CSRF),不是 JS 切換。
+   🔴 零 JavaScript(CSP 無 `script-src`),所以角色開關是**純表單**(POST + CSRF),篩選是**連結**(GET)。
+   🔴 姓名、帳號、部門來自平台名冊,**一律預設跳脫輸出**(`{{ }}`,不用 `|safe`)——姓名可由本人在 Keycloak 自改。
+   🔴 共用帳號不給 admin / announcer 的「啟用」按鈕(後端也擋,T26 計畫書 §3.4);已啟用的仍給「停用」(收權不設限)。
    ⚠ 樣式只能加 class;`style="…"` 屬性會被 CSP 擋掉(T10)。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
@@ -20,36 +22,53 @@
     <div>
       <h1 class="page-title">角色後台</h1>
       <p class="page-sub">
-        <span>共 {{ rows|length }} 位使用者</span>
+        <span>共 {{ total_rows }} 人{% if show != 'all' %}(篩選後 {{ rows|length }} 人){% endif %}</span>
         <span class="pill {{ 'pill-green' if auto_grant_reader else 'pill-amber' }}">
           自動授 reader:{{ '開啟' if auto_grant_reader else '關閉' }}
         </span>
       </p>
     </div>
-    {# T14a:推送來源登記在另一頁(同為 admin 專屬)。
-       🔴 D07 整併補回:這個入口是 T14a 分支加的,而該分支寫於介面改版之前 ——
-          合併時本頁整頁採改版後的版本,入口改用同一套樣式放在這裡,不是丟掉。
-          少了它,來源登記頁**沒有任何入口**(導覽列不列它),只能手打網址。 #}
-    {% if can_manage_sources %}
-    <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/sources">推送來源登記</a>
-    {% endif %}
+    <div class="head-actions">
+      {# T26:從平台同步 —— 會先經 IdP 確認一次是你本人(step-up),再讀名冊、給你看預覽,按「寫入」才落地 #}
+      <form method="post" action="{{ base_path }}/admin/directory/sync">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-sm btn-primary btn-ghost">{{ icons.icon("user", 15) }}從平台同步</button>
+      </form>
+      {# T14a:推送來源登記在另一頁(同為 admin 專屬)。少了這個入口,來源登記頁只能手打網址。 #}
+      {% if can_manage_sources %}
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/sources">推送來源登記</a>
+      {% endif %}
+    </div>
   </header>
 
   <div class="note note-quiet mb-3">
     {{ icons.icon("info", 16) }}
     <span>
+      {% if sync %}
+        上次同步平台名冊:{{ sync.synced_at|taipei }} · 操作者 <code class="sub-code">{{ sync.actor_sub }}</code> · 名冊 {{ sync.total }} 人。<br>
+      {% else %}
+        <strong>尚未同步平台名冊</strong>:目前只列出登入過本服務的人。按「從平台同步」可列出所有人,並對還沒登入過的人先派角色。<br>
+      {% endif %}
       {% if not auto_grant_reader %}自動授 <code>reader</code> 已關閉(portal 已撤回核可,或本地刻意關閉);新帳號首登會看到待開通頁。<br>{% endif %}
-      顯示名稱僅為快取副本,非真相來源;真相在 Keycloak。「—」表示沒有快取值(不即時查 IdP)。
-      按一下角色即切換啟用 / 停用。
+      按「停用」/「啟用」即生效(不能停用自己的管理員角色;共用帳號不能拿 admin / announcer;平台上已停用的帳號不能再授角色)。
     </span>
   </div>
+
+  {# 篩選:GET 連結(值都不是個資) #}
+  <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="篩選">
+    {% for key, label in filters.items() %}
+      <a class="btn btn-sm btn-ghost {{ 'btn-secondary' if key == show else 'btn-outline-secondary' }}"
+         href="{{ base_path }}/admin/users{{ '' if key == 'all' else '?show=' ~ key }}"
+         {% if key == show %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
 
   <div class="table-card mb-3">
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">
         <thead>
           <tr>
-            <th>sub</th><th>顯示名稱(快取)</th>
+            <th>帳號</th><th>姓名</th><th>部門</th><th>平台狀態</th><th>本服務</th>
             {% for r in all_roles %}<th>{{ r }}</th>{% endfor %}
           </tr>
         </thead>
@@ -57,42 +76,75 @@
         {% for row in rows %}
           <tr>
             <td>
-              <code class="sub-code">{{ row.sub }}</code>
-              {% if not row.is_active %}<span class="pill ms-1">帳號已停用</span>{% endif %}
+              {{ row.username or '—' }}
+              <code class="d-block sub-code small">{{ row.sub }}</code>
             </td>
             <td>
-              {{ row.display_name }}
-              {# 🔴 資料時間必須顯示,過期不隱藏而是標示(§4.2a L1 第 3 條);台北時間到分 #}
-              <span class="d-block msg-time">{{ icons.icon("clock", 12) }}更新於 {{ row.display_name_updated_at|taipei }}</span>
+              {% if row.in_directory %}
+                {{ row.name_zh or '—' }}{% if row.name %}<span class="d-block small text-secondary">{{ row.name }}</span>{% endif %}
+              {% else %}
+                {# 不在名冊上(沒同步過或已不在):退回本人登入時的顯示名稱快取 #}
+                {{ row.display_name }}
+                {# 🔴 資料時間必須顯示,過期不隱藏而是標示;台北時間到分 #}
+                <span class="d-block msg-time">{{ icons.icon("clock", 12) }}快取更新於 {{ row.display_name_updated_at|taipei }}</span>
+              {% endif %}
+            </td>
+            <td>{{ row.org_label or '—' }}</td>
+            <td>
+              {% if not row.in_directory %}<span class="pill">不在名冊</span>
+              {% elif not row.present %}<span class="pill pill-amber">已不在名冊</span>
+              {% elif row.platform_enabled is false %}<span class="pill pill-red">已停用</span>
+              {% else %}<span class="pill pill-green">啟用</span>{% endif %}
+              {% if row.shared %}<span class="pill pill-amber">共用帳號(多人使用)</span>{% endif %}
+              {% if not row.is_active %}<span class="pill ms-1">本服務已停用</span>{% endif %}
+            </td>
+            <td>
+              {% if row.last_login_at %}<span class="msg-time">最後登入 {{ row.last_login_at|taipei }}</span>
+              {% else %}<span class="pill">未登入過</span>{% endif %}
             </td>
             {% for r in all_roles %}
             <td class="role-cell">
               {% set on = row.roles.get(r, False) %}
+              {% if not on and row.shared and r in shared_forbidden %}
+                <span class="role-state">共用帳號不可</span>
+              {% elif not on and row.in_directory and (row.platform_enabled is false or (not row.present and not row.is_local)) %}
+                <span class="role-state">—</span>
+              {% else %}
               <form class="d-inline" method="post" action="{{ base_path }}/admin/users/roles">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="sub" value="{{ row.sub }}">
                 <input type="hidden" name="role" value="{{ r }}">
                 <input type="hidden" name="enabled" value="{{ '0' if on else '1' }}">
-                {# 按鈕文字是**現在的狀態**;hover 時才變成要做的動作(停用變紅) #}
+                {# T20:按鈕寫**動作**(停用 / 啟用),狀態另以文字標示(A11Y-07)。顏色(is-on / is-off)仍表示現在的狀態。 #}
+                <span class="role-state">{{ '啟用中' if on else '未啟用' }}</span>
                 <button type="submit" class="role-toggle {{ 'is-on' if on else 'is-off' }}"
-                        title="{{ '點一下停用 ' ~ r if on else '點一下啟用 ' ~ r }}">{{ '已啟用' if on else '未啟用' }}</button>
+                        aria-label="{{ ('停用 ' if on else '啟用 ') ~ r ~ '(' ~ row.sub ~ ')' }}">{{ '停用' if on else '啟用' }}</button>
               </form>
+              {% endif %}
             </td>
             {% endfor %}
           </tr>
+        {% else %}
+          <tr><td colspan="{{ 5 + all_roles|length }}" class="text-secondary">這個篩選下沒有人。</td></tr>
         {% endfor %}
         </tbody>
       </table>
     </div>
     <form class="table-foot row g-2 align-items-center" method="post" action="{{ base_path }}/admin/users/purge-display-names">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {# T20:整批清除要明確勾選(原本「留空即整批」);兩個輸入都有 label(A11Y-07) #}
       <div class="col-sm-7 col-md-5">
-        <input class="form-control form-control-sm" type="text" name="sub" placeholder="sub(留空 = 整批清除)">
+        <label class="form-label small mb-1" for="purge-sub">只清一個人(填 sub)</label>
+        <input class="form-control form-control-sm" type="text" id="purge-sub" name="sub" placeholder="sub">
       </div>
-      <div class="col-auto">
+      <div class="col-auto form-check mt-3">
+        <input class="form-check-input" type="checkbox" id="purge-all" name="confirm_all" value="1">
+        <label class="form-check-label small" for="purge-all">確認清除<strong>所有人</strong>的顯示名稱快取</label>
+      </div>
+      <div class="col-auto mt-3">
         <button type="submit" class="btn btn-sm btn-outline-secondary btn-ghost">清除顯示名稱快取</button>
       </div>
-      <div class="col-12 col-md form-text m-0">契約 §4.2a L1 第 7 條要求的整批清除工具。</div>
+      <div class="col-12 col-md form-text m-0">契約 §4.2a L1 第 7 條要求的整批清除工具(只清登入快取,不動平台名冊)。</div>
     </form>
   </div>
 

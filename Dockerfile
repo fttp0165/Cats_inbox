@@ -39,6 +39,9 @@ COPY --chown=appuser:appuser app/ ./app/
 #      這種狀況不可能發生。
 COPY --chown=appuser:appuser alembic.ini ./
 COPY --chown=appuser:appuser alembic/ ./alembic/
+# T20:維運工具(救回管理員、清除顯示名稱快取)要能在正式機的容器裡跑 ——
+#   它們被需要的時刻,往往正是沒有人登得進後台的時候(SIS-10:原本不在映像內)。
+COPY --chown=appuser:appuser tools/ ./tools/
 
 USER appuser
 
@@ -46,6 +49,19 @@ USER appuser
 # 只 EXPOSE,不由容器對主機發布——全 VM 只有 gateway 對外。
 EXPOSE 8080
 
+# T21:信任 Docker 網段送來的 X-Forwarded-Proto / -For(uvicorn 預設只信 127.0.0.1)。
+#   不信任的話,尾斜線轉址(`/inbox` → `/inbox/`)會發出 `http://`(SAZ-06)。
+#   ⚠ 172.16.0.0/12 涵蓋 Docker 預設的網段;容器沒有對主機開 port,只經 `cats-edge` 可達。
+#     這兩個標頭只影響轉址的 scheme 與 client IP,**不影響任何認證判斷**
+#     (OIDC 的 redirect_uri 取自 `INBOX_PUBLIC_BASE_URL`,不取自請求)。
+#   可在 `.env` 覆寫(執行期環境變數優先於映像的 ENV)。
+ENV FORWARDED_ALLOW_IPS=172.16.0.0/12
+
 # 🔴 綁 0.0.0.0:綁 127.0.0.1 會讓容器內看起來完全正常,
 #    但 gateway 一律連不上(這種錯的症狀是 502,而容器 healthy)。
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# T21:`--no-access-log` —— uvicorn 內建的 access log 不是 JSON,且記下完整 URL
+#   (callback 的 code / state、front-channel 的 sid);改由 `app/main.py::_access_log` 記(只記路徑)。
+# T27:`--log-config app/log_config.json` —— uvicorn 自己的 log(啟動 / 關閉、未處理例外)也改成
+#   單行 JSON 寫 stdout(formatter 在 `app/logjson.py`);例外只記型別與位置,不記訊息與 traceback 文字。
+#   ⚠ 設定檔裡 `uvicorn.access` 也是靜音的:即使有人拿掉 `--no-access-log`,完整 URL 仍不會進 log。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--log-config", "app/log_config.json"]

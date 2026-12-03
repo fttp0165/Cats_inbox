@@ -100,8 +100,16 @@
         {% for m in items %}
           <li class="msg-card {{ 'is-read' if m.is_read else 'is-unread' }}">
             <div class="msg-meta">
-              {# 階段一以來源系統取代人名 #}
-              <span class="pill">{{ m.source_app or '系統' }}</span>
+              {# 🔴 T28:人對人訊息(direct)永不標成「系統」—— 它的 source_app 是空的,
+                 舊寫法 `source_app or '系統'` 會把同事寄的信說成系統發的。
+                 寄件人標示來自平台名冊(查不到則是完整 sub),Jinja 自動跳脫。
+                 系統通知照舊以來源系統標示。 #}
+              {% if m.category == 'direct' %}
+                <span class="pill">私訊</span>
+                <span class="msg-sender">寄件人:{{ m.sender_label }}</span>
+              {% else %}
+                <span class="pill">{{ m.source_app or '系統' }}</span>
+              {% endif %}
               {% if not m.is_read %}<span class="pill pill-brand">未讀</span>{% endif %}
             </div>
             <h3 class="msg-subject">{{ m.subject }}</h3>

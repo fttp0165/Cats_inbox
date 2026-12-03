@@ -1,0 +1,491 @@
+{
+ "components": {
+  "schemas": {
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "title": "Detail",
+      "type": "array"
+     }
+    },
+    "title": "HTTPValidationError",
+    "type": "object"
+   },
+   "PublishRequest": {
+    "description": "發布公告的請求。\n\n🔴 **沒有 `author_sub` 欄位**,見模組檔頭第 1 條。\n⚠ 時間一律是**帶時區的 ISO 8601 字串**(例 `2026-08-30T02:00:00+08:00`),\n  不是 datetime 型別 —— 交給 Pydantic 解析的話,不帶時區的值會被\n  安靜地收成 naive datetime,而那正是我方要擋的東西\n  (見 `app/validation.py::parse_aware_datetime`)。",
+    "properties": {
+     "audience": {
+      "default": "all",
+      "title": "Audience",
+      "type": "string"
+     },
+     "body": {
+      "default": "",
+      "title": "Body",
+      "type": "string"
+     },
+     "ends_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ends At"
+     },
+     "starts_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Starts At"
+     },
+     "title": {
+      "default": "",
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "title": "PublishRequest",
+    "type": "object"
+   },
+   "ValidationError": {
+    "properties": {
+     "ctx": {
+      "title": "Context",
+      "type": "object"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "title": "Location",
+      "type": "array"
+     },
+     "msg": {
+      "title": "Message",
+      "type": "string"
+     },
+     "type": {
+      "title": "Error Type",
+      "type": "string"
+     }
+    },
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError",
+    "type": "object"
+   }
+  }
+ },
+ "info": {
+  "title": "cats-inbox",
+  "version": "0.1.7"
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/inbox/api/v1/announcements": {
+   "post": {
+    "description": "發布一則公告。\n\n能力: `publish_announcement`(**`reader` 沒有** —— DEC-16 條件 C1 的邊界)\n回傳: 201 `{\"id\": ...}`\n錯誤: 無此能力 → 403;值不合法 → 400\n副作用: INSERT 一列 `announcement`\n\n🔴 **所有驗證都在 INSERT 之前**。順序反過來(先寫再驗)的話,\n   400 的回應旁邊已經留下一列公告,而下一個查詢就會把它端出來 ——\n   而測試若只斷言狀態碼,那個實作是綠的\n   (`test_reader_cannot_publish_and_writes_nothing` 因此要數列數)。\n\n🔴 `ends_at <= starts_at` 一律 400。不擋的話發布會回 201、資料也進去了,\n   而那則公告**永遠不會出現** —— 發布者沒有任何線索知道\n   自己按的按鈕沒有作用。",
+    "operationId": "publish_inbox_api_v1_announcements_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PublishRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Publish",
+    "tags": [
+     "announcements"
+    ]
+   }
+  },
+  "/inbox/api/v1/announcements/active": {
+   "get": {
+    "description": "目前有效的公告,附**我**讀過沒。\n\n能力: `read_own`(核可範圍明列「看有效公告」)\n回傳: `{\"items\": [...], \"unread\": N}`\n副作用: 無(只讀)\n\n⚠ `unread` 由同一次查詢的結果算出,**不另發一次 count 查詢**:\n  兩個查詢會在兩個時間點跑,而清單與數字對不起來的畫面\n  (「1 未讀」但清單裡每一則都已讀)看起來像資料庫壞掉。",
+    "operationId": "active_inbox_api_v1_announcements_active_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Active",
+    "tags": [
+     "announcements"
+    ]
+   }
+  },
+  "/inbox/api/v1/announcements/{announcement_id}/read": {
+   "post": {
+    "description": "標記**自己**讀過某則公告(冪等)。\n\n能力: `read_own`\n回傳: `{\"id\": ..., \"read_at\": ...}`\n錯誤: 公告不存在 → **404**\n副作用: 首次呼叫 INSERT 一列 `announcement_read`;第二次什麼都不做\n\n⚠ 為什麼是 404,而訊息的同一種情況是 403:\n  差別在**有沒有歸屬要保護**。訊息有(「這是不是你的」),\n  回 404 會洩漏「這個 id 存在」;公告對所有人都可見,沒有歸屬,\n  此時 403 反而會讓人以為是自己權限不足,查錯方向。\n\n🔴 寫入的 `user_sub` 一律是 token 的 `sub`,路徑與 body 都不參與。",
+    "operationId": "mark_read_inbox_api_v1_announcements__announcement_id__read_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "announcement_id",
+      "required": true,
+      "schema": {
+       "title": "Announcement Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Mark Read",
+    "tags": [
+     "announcements"
+    ]
+   }
+  },
+  "/inbox/api/v1/messages": {
+   "get": {
+    "description": "列出**自己的**訊息。\n\n參數: unread — `true` 時只回未讀\n回傳: {\"items\": [...]}\n副作用: 無\n\n⚠ 函式簽章裡**沒有**任何收件人參數,所以 FastAPI 不會把\n`?recipient_sub=...` 綁進來——前端傳了也只是被忽略。\n這比「收下來再檢查」少一條出錯的路徑。",
+    "operationId": "list_own_messages_inbox_api_v1_messages_get",
+    "parameters": [
+     {
+      "in": "query",
+      "name": "unread",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Unread",
+       "type": "boolean"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "List Own Messages",
+    "tags": [
+     "inbox"
+    ]
+   },
+   "post": {
+    "description": "寄站內信。\n\n能力:`send_message`(**`reader` 沒有** —— 這就是 C1 的邊界)\n🔴 實作時(M6 階段二),`sender_sub` 一律由後端自 token 取得(本專案紅線)。",
+    "operationId": "send_message_inbox_api_v1_messages_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Send Message",
+    "tags": [
+     "messages"
+    ]
+   }
+  },
+  "/inbox/api/v1/messages/unread-count": {
+   "get": {
+    "description": "未讀數(入口鈴鐺每 30 秒打這裡)。\n\n回傳: {\"unread\": N}\n副作用: 無\n\n⚠ 這個端點的成本要一直很低:它乘上「線上人數 × 每分鐘兩次」。\n走 `count(*)` + `ix_message_recipient_unread` 索引。",
+    "operationId": "unread_count_inbox_api_v1_messages_unread_count_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Unread Count",
+    "tags": [
+     "inbox"
+    ]
+   }
+  },
+  "/inbox/api/v1/messages/{message_id}/read": {
+   "post": {
+    "description": "把自己的某一則訊息標為已讀(**冪等**)。\n\n回傳: {\"id\": ..., \"is_read\": true, \"read_at\": ...}\n錯誤: 不是自己的訊息(或不存在)→ **403**\n副作用: 首次呼叫 UPDATE `is_read` / `read_at`;第二次**不改變 `read_at`**\n\n⚠ 為什麼別人的訊息回 403 而不是 404:訊息 id 是 **UUIDv4,猜不到**——\n能打到這裡表示你已經有那個 id 了,403 沒有多洩漏什麼;\n而 401/403/404 三者混用會讓查問題的人分不出\n「沒登入 / 沒權限 / 不存在」。\n🔴 **若日後 id 改成可猜的形式(序號),這個決定必須改回 404。**",
+    "operationId": "mark_read_inbox_api_v1_messages__message_id__read_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "message_id",
+      "required": true,
+      "schema": {
+       "title": "Message Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Mark Read",
+    "tags": [
+     "inbox"
+    ]
+   }
+  },
+  "/inbox/api/v1/notifications": {
+   "post": {
+    "description": "推送一則系統通知給一個人。\n\n回傳: 201 `{\"id\": <訊息 id>}`;24h 內同 key 同內容 → **200** 同一個 id\n      並帶 `Idempotent-Replayed: true`\n錯誤: 見模組檔頭的判定順序表\n副作用: 見模組檔頭",
+    "operationId": "push_inbox_api_v1_notifications_post",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "X-User-Id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-User-Id"
+      }
+     },
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "description": "推送的請求 body。\n\n🔴 **沒有 `source_app`、`category`、`sender_sub` 欄位** —— 不是「收下來再忽略」,\n   是**沒有任何一條路徑讀得到它們**(Pydantic 預設 `extra=\"ignore\"`)。\n   `source_app` 一律由呼叫方身分推導(本專案紅線:能自稱來源 = 能冒充任何系統)。\n⚠ 刻意不用 `extra=\"forbid\"`:那會讓 API 反過來告訴呼叫方「這個欄位名存在」。",
+        "properties": {
+         "action_url": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "title": "Action Url"
+         },
+         "body": {
+          "default": "",
+          "title": "Body",
+          "type": "string"
+         },
+         "recipient_sub": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "title": "Recipient Sub"
+         },
+         "subject": {
+          "default": "",
+          "title": "Subject",
+          "type": "string"
+         }
+        },
+        "title": "PushRequest",
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "24 小時內同一把 Idempotency-Key、同內容的重送:回放第一次的 id"
+     },
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "400": {
+      "description": "輸入不合法(X-User-Id / Idempotency-Key / recipient_sub / 內容)"
+     },
+     "401": {
+      "description": "沒有或不是有效的服務憑證"
+     },
+     "403": {
+      "description": "缺 scope notification:push,或來源未登記/已停用"
+     },
+     "422": {
+      "description": "同一把 Idempotency-Key 用於內容不同的請求"
+     }
+    },
+    "summary": "推送一則系統通知(S2S)",
+    "tags": [
+     "push"
+    ]
+   }
+  },
+  "/inbox/health": {
+   "get": {
+    "description": "健康檢查。\n\n回傳: {\"status\": \"ok\", \"version\": <版本常數>}\n副作用: 無\n\n🔴 **刻意不查 DB**(平台容器紅線)。理由:健康檢查是 orchestrator 判斷\n「要不要重啟/摘掉這個容器」的依據。把 DB 查詢放進來,等於讓 DB 一慢\n就把原本健康的 API 容器連帶判死,故障範圍反而被放大。\nDB 的可用性由 `cats-inbox-pg` 自己的 healthcheck 負責。",
+    "operationId": "health_inbox_health_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "additionalProperties": true,
+         "title": "Response Health Inbox Health Get",
+         "type": "object"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Health",
+    "tags": [
+     "ops"
+    ]
+   }
+  },
+  "/inbox/me": {
+   "get": {
+    "description": "回報「我是誰」。\n\n回傳: 200 {\"authenticated\": true, \"sub\": ...} / 401\n副作用: 可能觸發續期(見 `_current`)\n\n用途有兩個,都刻意:\n  ① 這是 T04 唯一能讓人**親眼看到登入成功**的頁面(第九條7);\n  ② 續期是否真的有作用,只能靠「過了 300 秒還回 200」來證明。\n⚠ T08 會把收件匣首頁接上來,callback 的導向目標屆時改成首頁。\n🔴 只回 `sub`,不回姓名/email——本服務不取那些 claim。",
+    "operationId": "me_inbox_me_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Me",
+    "tags": [
+     "auth"
+    ]
+   }
+  }
+ }
+}

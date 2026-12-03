@@ -72,7 +72,11 @@ fi
 #    自動產生之後,「新增文件」與「納入守門」變成同一個動作。
 # ⚠ 解析失敗會讓清單變空,而**空清單的迴圈是全綠的** —— 所以下面立刻
 #    斷言數量下限;數量對不上就紅,而不是靜靜地什麼都沒驗。
-DOC_MD=$(sed -n 's|^ *ROOT / "docs" / "\(.*\)",$|docs/\1|p; s|^ *ROOT / "\(README.md\)",$|\1|p' tools/render_docs.py)
+# ⚠ D08(2026-12-02):原解析式只認 `ROOT / "docs" / "X.md"` 兩段式路徑 ——
+#    第一份放在子目錄的正式文件(`docs/plans/優化計畫書.md`)被拆成三個不存在的檔名而紅。
+#    改為通用解析:取 `ROOT / "a" / "b" / … ,` 這種行,把各段以 `/` 接起來。
+#    (這次是紅得出來的那種錯;反方向 —— 解析漏掉而不報 —— 由下面的數量下限擋。)
+DOC_MD=$(sed -n '/^ *ROOT \/ ".*",$/{s|^ *ROOT / ||; s|,$||; s|" / "|/|g; s|"||g; p;}' tools/render_docs.py)
 DOC_COUNT=$(printf '%s\n' "$DOC_MD" | grep -c '\.md$' || true)
 if [ "$DOC_COUNT" -ge 7 ]; then
   ok "文件鏈清單自 TARGETS 產生($DOC_COUNT 份)"

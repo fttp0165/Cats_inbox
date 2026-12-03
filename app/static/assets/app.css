@@ -106,6 +106,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .pill-brand { background: var(--brand-soft); color: var(--brand-ink); }
 .pill-amber { background: var(--amber-soft); color: var(--amber-ink); }
 .pill-green { background: var(--green-soft); color: var(--green); }
+/* T26:平台上已停用的帳號(角色後台);淺底深字,沿 .role-toggle 停用 hover 的配色 */
+.pill-red { background: #fdecec; color: var(--red); }
 .pill-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
 /* ── 卡片(訊息 / 公告)─────────────────────────────────────────────── */
@@ -126,6 +128,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .msg-card.is-read .msg-subject { color: var(--ink-soft); font-weight: 600; }
 .ann-card.is-unread::before { background: var(--amber); }
 .msg-meta { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; margin-bottom: .45rem; }
+/* T28:私訊寄件人;名冊查不到時是 36 字的 sub —— break-all 免得手機寬橫向捲動 */
+.msg-sender { color: var(--ink-soft); font-size: .85rem; word-break: break-all; }
 .msg-subject { font-size: 1.02rem; font-weight: 700; margin: 0 0 .3rem; }
 .msg-body {
   margin: 0; color: var(--ink-soft); font-size: .925rem; line-height: 1.6;
@@ -209,6 +213,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .role-toggle:hover { border-color: var(--brand); color: var(--brand-ink); }
 .role-toggle.is-on:hover { background: #fdecec; color: var(--red); border-color: #f1c0c0; }
 .role-toggle.is-on:hover::before { background: var(--red); }
+/* T20:角色狀態另以文字標示,按鈕只寫動作(#57606a 對白底 6.3:1,過 WCAG AA) */
+.role-state { display: block; font-size: .78rem; color: #57606a; margin-bottom: 2px; }
 .table-foot { padding: .9rem 1rem; border-top: 1px solid var(--line); background: #fbfcfe; }
 
 /* ── 置中卡片(待開通 / 已登出)─────────────────────────────────────── */

@@ -12,10 +12,17 @@
 services:
   cats-inbox-api:
     # 🔴 prebuilt image,不在正式機編譯;tag 釘版本,不用 latest
-    image: ghcr.io/fttp0165/cats-inbox-api:0.1.5
+    image: ghcr.io/fttp0165/cats-inbox-api:0.1.7
     container_name: cats-inbox-api
     restart: unless-stopped
     env_file: [.env]
+    # T24:log 大小上限 —— VM 磁碟與 PLM / AES_KEY 正式站共用,預設 json-file 不設上限,
+    #   長滿時壞的是別人(本服務健康檢查照樣綠)。每個容器最多 10m × 5 = 50 MB。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     # 只 expose 給 gateway,不對主機 publish(全 VM 只有 gateway 對外)
     expose: ["8080"]
     healthcheck:
@@ -40,6 +47,13 @@ services:
     image: postgres:15.8-alpine
     container_name: cats-inbox-pg
     restart: unless-stopped
+    # T24:log 大小上限 —— VM 磁碟與 PLM / AES_KEY 正式站共用,預設 json-file 不設上限,
+    #   長滿時壞的是別人(本服務健康檢查照樣綠)。每個容器最多 10m × 5 = 50 MB。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}

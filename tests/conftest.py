@@ -81,6 +81,28 @@ class FakeTransport:
         # 登入流程產生的是**隨機** nonce,替身簽 token 時必須用同一個,
         # 否則 callback 會因 nonce 不符而拒絕——那是對的行為,不是測試該繞過的。
         self.next_nonce = "test-nonce"
+        # T08e:由測試改寫,讓**下一次**換來的 id_token 多帶 / 少帶某些 claim
+        #   (例:`name_zh` 要 portal 掛 mapper 才會有;測「沒有它時頁尾怎麼退」)。
+        #   預設不動 —— 替身仍給滿 Keycloak 在 profile scope 下實際會給的 claims。
+        self.id_token_extra: dict | None = None
+        self.id_token_omit: tuple[str, ...] = ()
+        # T26:portal-admin 平台名冊(`GET /v1/s2s/directory`)的替身。
+        #   由測試設定回應;每次呼叫記下 (url, bearer token) 供斷言
+        #   ——「token 是不是 step-up 換來的那一張」「網址能不能被請求改寫」都靠它。
+        self.directory_payload: dict | None = None
+        self.directory_status = 200
+        self.directory_error: Exception | None = None   # 模擬逾時 / 連不上
+        self.directory_calls: list[tuple[str, str]] = []
+
+    # --- T26:名冊(帶 Bearer 的 GET)---
+    def get_with_bearer(self, url: str, token: str, *, timeout: float = 10.0) -> tuple[int, dict]:
+        self.directory_calls.append((url, token))
+        if self.directory_error is not None:
+            raise self.directory_error
+        if self.directory_status != 200:
+            # portal-admin 的失敗是 RFC 7807(手冊 §5);內容不重要,狀態碼才是重點
+            return self.directory_status, {"title": "error", "status": self.directory_status}
+        return 200, self.directory_payload or {"generated_at": None, "org": [], "users": []}
 
     # --- app.oidc.Transport 介面 ---
     def get_json(self, url: str) -> dict:
@@ -113,7 +135,7 @@ class FakeTransport:
             "expires_in": expires_in,
             "id_token": self.idp.id_token(
                 now=self.clock(), kid="kid-new", nonce=nonce, access_token=access,
-                expires_in=expires_in,
+                expires_in=expires_in, extra=self.id_token_extra, omit=self.id_token_omit,
             ),
         }
 
@@ -306,7 +328,8 @@ def pg_engine():
         # 🔴 新增表時**必須**加進這裡:漏加的話 `alembic_version` 被清掉而那張表還在,
         #    下一支測試的 `upgrade head` 會撞「relation already exists」——
         #    症狀看起來像 migration 壞了,其實是清場不完整。
-        for tbl in ("push_receipt", "source_app",
+        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+                    "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
@@ -352,7 +375,8 @@ def models_engine():
         )
     engine = create_engine(url, future=True)
     with engine.begin() as conn:
-        for tbl in ("push_receipt", "source_app",
+        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+                    "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))

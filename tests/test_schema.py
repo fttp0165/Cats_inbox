@@ -399,3 +399,41 @@ def test_source_label_fits_the_column_it_is_copied_into(alembic_cfg, pg_engine):
     assert label["type"].length <= target["type"].length, (
         f"🔴 label 欄寬 {label['type'].length} > message.source_app 欄寬 {target['type'].length}"
     )
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 8. T26:migration `0004`(平台名冊)
+# ═══════════════════════════════════════════════════════════════════
+T26_TABLES = ("directory_person", "directory_sync_run")
+
+
+def test_migration_0004_up_down_up(alembic_cfg, pg_engine):
+    """`0004` 建兩張名冊表;降到 `0003` 時兩張表消失,而 `0001`–`0003` 的七張**留著**。
+
+    🔴 同 `0003` 那支的理由:downgrade 手誤 drop 掉 `app_user` / `message` 在正式環境是刪掉所有人的身分與通知。
+    """
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    tables = set(_insp(pg_engine).get_table_names())
+    for t in T26_TABLES:
+        assert t in tables, f"upgrade 後缺 {t},實得 {sorted(tables)}"
+
+    command.downgrade(alembic_cfg, "0003")
+    tables = set(_insp(pg_engine).get_table_names())
+    for t in T26_TABLES:
+        assert t not in tables, f"🔴 downgrade 後 {t} 還在——backward 是假的"
+    for t in (*T07_TABLES, *T14A_TABLES, "app_user", "user_role"):
+        assert t in tables, f"🔴 降到 0003 卻把 {t} 也刪了。實得 {sorted(tables)}"
+
+    command.upgrade(alembic_cfg, "head")
+    assert set(T26_TABLES) <= set(_insp(pg_engine).get_table_names())
+
+
+def test_directory_person_has_no_fk_to_app_user(alembic_cfg, pg_engine):
+    """名冊裡的人多半沒登入過:`directory_person.sub` **不得**有外鍵到 `app_user`(同 `message.recipient_sub`)。"""
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    fks = _insp(pg_engine).get_foreign_keys("directory_person")
+    assert fks == [], f"🔴 directory_person 有外鍵:{fks}"

@@ -225,10 +225,15 @@ def test_inbox_page_renders_for_reader(app_client, db_session):
 
 
 def test_inbox_page_has_no_personal_names(app_client, db_session):
-    """🔴 階段一收件匣頁**零人名**——即使 L1 快取裡**有**姓名也不得出現。
+    """收件匣的**內容區(`<main>`)與 API** 零人名——即使 L1 快取裡**有**姓名也不出現。
 
-    契約 §4.2a L1 明文:顯示名稱快取**不得出現在一般使用者可見頁面**。
-    DI-3(同儕可見的顯示名稱)portal **尚未裁決**,故階段一刻意零人名。
+    ⚠ **T08e(2026-12-02)改寫範圍,不是刪掉。** 原依據是契約 §4.2a L1「顯示名稱快取
+    不得出現在一般使用者可見頁面」+ DI-3 未裁決;**契約 v4.0(2026-09-30)§4.2 已取代
+    那段限制**,頁尾因此改為顯示本人的帳號與姓名(`tests/test_ui_identity.py`)。
+    仍然成立、故本測試仍守著的兩件事:
+      ① 階段一的**設計**:通知的來源以 `source_app` 標籤呈現,不是人 —— 內容區沒有人名;
+      ② §4.2.2 第 4 條「API 照舊是白名單」:回應欄位精確,不順手多一個姓名欄位。
+    範圍因此由整頁收斂到 `<main>`;頁尾的本人身分不在這兩者之內。
 
     🔴 **測法是刻意的:先把姓名寫進快取,再斷言它不出現。**
     直接斷言「頁面上沒有姓名」在快取為空時**必然通過** —— 那是假綠。
@@ -249,9 +254,9 @@ def test_inbox_page_has_no_personal_names(app_client, db_session):
 
     r = http.get("/inbox/")
     assert r.status_code == 200
-    assert cached_name not in r.text, (
-        f"🔴 收件匣頁出現了快取的姓名 {cached_name!r} —— 違反契約 §4.2a L1,"
-        "且 DI-3 尚未裁決"
+    main = r.text.split("<main", 1)[1].split("</main>", 1)[0]
+    assert cached_name not in main, (
+        f"🔴 收件匣的內容區出現了快取的姓名 {cached_name!r} —— 階段一的通知以 source_app 標示來源"
     )
 
     # 🔴 **API 回應也是「一般使用者可見」的面。** 這一段是突變檢查補上的:
@@ -275,6 +280,123 @@ def test_inbox_page_has_no_personal_names(app_client, db_session):
         # `sender_sub` 也刻意不輸出:把它放進回應等於預告「階段二這裡會有
         # 一個人的 id」,而前端拿它去查姓名就繞過了 DI-3 的裁決。
         assert "sender_sub" not in item, "🔴 回應輸出了 sender_sub(見 _serialize 的說明)"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# T28 🔴 人對人訊息永不標成「系統」(M6 前置,隨 0.1.7 先上;原定 0.1.6 已作廢)
+#    要比 M6 早一版上:從 0.2.0 回滾到舊映像時,舊映像得認得 direct。
+# ═══════════════════════════════════════════════════════════════════
+
+SENDER_SUB = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def _make_direct(session, *, recipient: str, sender: str, subject: str):
+    """造一則人對人訊息(fixture 假資料;寫入路徑是 T16a 的事,本任務只測顯示)。"""
+    from app.models import CATEGORY_DIRECT, Message
+
+    row = Message(
+        id=uuid.uuid4(), recipient_sub=recipient, sender_sub=sender,
+        category=CATEGORY_DIRECT, subject=subject, body="測試內容",
+        source_app=None, is_read=False, created_at=datetime.now(timezone.utc),
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _card(html: str, subject: str) -> str:
+    """取出含指定主旨的那一張訊息卡片(只看那一則,不被頁面其他字干擾)。"""
+    main = html.split("<main", 1)[1].split("</main>", 1)[0]
+    cards = [c for c in main.split('<li class="msg-card')[1:] if subject in c]
+    assert len(cards) == 1, f"前置:應恰有一張主旨為 {subject!r} 的卡片,實得 {len(cards)}"
+    return cards[0].split("</li>", 1)[0]
+
+
+def test_direct_message_is_never_labelled_system(app_client, db_session):
+    """`direct` 訊息:卡片沒有「系統」;有「私訊」與寄件人的帳號 + 中英文名。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name_zh="測寄件", name="Test Sender"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨甲")
+    _make_message(db_session, recipient=SELF_SUB, subject="系統主旨乙", source_app=None)
+    db_session.commit()
+
+    r = http.get("/inbox/")
+    assert r.status_code == 200
+    card = _card(r.text, "私訊主旨甲")
+    assert "系統" not in card, "🔴 人對人訊息被標成「系統」(inbox.html 的來源徽章沒有依 category 分支)"
+    assert "私訊" in card
+    assert "tsender · 測寄件 Test Sender" in card, "缺寄件人標示(帳號 · 中文名 English,與頁尾同格式)"
+    # 系統訊息照舊:沒有 source_app → 「系統」
+    assert "系統" in _card(r.text, "系統主旨乙")
+
+
+def test_direct_sender_not_in_directory_shows_sub_not_cached_name(app_client, db_session):
+    """名冊查不到寄件人 → 顯示完整 `sub`;🔴 不退回 `app_user.display_name`。
+
+    姓名本人可在 Keycloak 自改、帳號不行(優化計畫書 §5.3 ④):只有姓名的標示可以冒充別人。
+    """
+    from app.models import AppUser
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(AppUser(sub=SENDER_SUB, display_name="冒充的名字"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨丙")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨丙")
+    assert SENDER_SUB in card, "名冊查不到時應顯示完整 sender_sub"
+    assert "冒充的名字" not in card, "🔴 名冊查不到時退回了可自改的顯示名稱"
+    assert "系統" not in card
+
+
+def test_direct_sender_in_directory_without_username_shows_sub(app_client, db_session):
+    """名冊列在但帳號空白 → 顯示 `sub`,🔴 不只顯示姓名(姓名可自改,沒有帳號並列就能冒充)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="", name="只有姓名"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨己")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨己")
+    assert SENDER_SUB in card
+    assert "只有姓名" not in card
+
+
+def test_direct_sender_label_is_escaped(app_client, db_session):
+    """寄件人姓名含 HTML 字元 → 頁面上是跳脫後的文字(stored XSS 是本系統第一風險)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name="<b>x</b>"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨丁")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨丁")
+    assert "<b>x</b>" not in card
+    assert "&lt;b&gt;x&lt;/b&gt;" in card
+
+
+def test_direct_message_api_still_has_no_sender_or_names(app_client, db_session):
+    """API 不動:`direct` 訊息的列表項目仍不輸出 `sender_sub` 與姓名類欄位(露出寄件人屬 T16a)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name="Test Sender"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨戊")
+    db_session.commit()
+
+    api = http.get("/inbox/api/v1/messages")
+    assert api.status_code == 200
+    assert SENDER_SUB not in api.text and "tsender" not in api.text and "Test Sender" not in api.text
+    for item in api.json()["items"]:
+        assert not [k for k in item if "name" in k.lower() or k.startswith("sender")]
 
 
 def test_inbox_page_has_zero_external_resources(app_client):

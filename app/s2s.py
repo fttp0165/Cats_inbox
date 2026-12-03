@@ -68,7 +68,7 @@ def _challenge(error: str | None = None, *, scope: str | None = None) -> dict:
     return {"WWW-Authenticate": "Bearer " + ", ".join(parts)}
 
 
-def _reject(request: Request, status: int, code: str, detail: str, *,
+def _reject(request: Request, status: int, reason: str, detail: str, *,
             azp: str | None = None, scope: str | None = None) -> OidcError:
     """記一行拒絕 log,並回傳要拋的例外。
 
@@ -80,14 +80,17 @@ def _reject(request: Request, status: int, code: str, detail: str, *,
     ⚠ 細節(`detail`)只進 log,**不**回給呼叫方 —— 回給呼叫方的只有代碼
       (`OidcError` 的慣例:把「哪一項不對」告訴攻擊者等於幫他縮小範圍)。
     """
-    log_event("s2s_rejected", reason=code, detail=detail, azp=azp, path=request.url.path)
+    # T25:參數名由 `code` 改為 `reason`(純改名)—— 這裡的值是拒絕原因代碼(`missing_token` 等),
+    #   不是授權碼;但 `tests/test_redline_teeth.py` 對 log_event 的值禁用 `code` 這個名字
+    #   (callback 的授權碼就叫 `code`),改名讓那條守門可以零例外。
+    log_event("s2s_rejected", reason=reason, detail=detail, azp=azp, path=request.url.path)
     if status == 401:
-        headers = _challenge(None if code == "missing_token" else "invalid_token")
-    elif code == "insufficient_scope":
+        headers = _challenge(None if reason == "missing_token" else "invalid_token")
+    elif reason == "insufficient_scope":
         headers = _challenge("insufficient_scope", scope=scope)
     else:
         headers = None
-    return OidcError(status, code, detail, headers=headers)
+    return OidcError(status, reason, detail, headers=headers)
 
 
 def _bearer_token(request: Request) -> str | None:

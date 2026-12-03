@@ -23,11 +23,13 @@ from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -343,3 +345,66 @@ class PushReceipt(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T26:平台名冊(portal-admin `GET /v1/s2s/directory` 的落地副本)
+#
+# 🔴 這是**副本,不是真相來源**:真相在 Keycloak / portal。本服務只在管理員按
+#    「從平台同步」→ 預覽 → 確認之後才寫入(`app/directory.py`)。
+# 🔴 契約 v4.0 §4.2:人員資料在平台內**可存、可顯示於需登入的頁面**;仍然不可以 ——
+#    ① 拿它當鍵或授權依據(身分只認 `sub`;授權只看 `user_role`,源碼測試釘住);
+#    ② 進應用程式 log(log 只記 sub 與數字)。
+# ⚠ 資料最少化:portal 名冊另有 `email`、`employee_no`,本服務用不到,**不存**。
+# ═══════════════════════════════════════════════════════════════════════
+
+DIRECTORY_NAME_MAX = 128
+
+
+class DirectoryPerson(Base):
+    """平台名冊上的一個帳號(含沒登入過、已停用、共用帳號)。
+
+    🔴 **刻意不設外鍵到 `app_user`**:名冊裡的人多半從未登入過本服務,
+       而「先派角色」要能對他們動手(同 `Message.recipient_sub` 的理由)。
+    🔴 **不刪列**:名冊裡消失的人標 `present=False`、停用的人標 `enabled=False`
+       —— 歷史訊息與稽核要對得回是誰(portal 手冊 §6 第 2 條)。
+    """
+
+    __tablename__ = "directory_person"
+
+    sub: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # 登入帳號;**會改名,不可當鍵**(手冊 §4.2)
+    username: Mapped[str] = mapped_column(String(DIRECTORY_NAME_MAX), nullable=False, default="")
+    name_zh: Mapped[str | None] = mapped_column(String(DIRECTORY_NAME_MAX), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(DIRECTORY_NAME_MAX), nullable=True)
+    # 部門顯示名(同步時由 `org[]` 組好,例「新竹 / RF 測試部」);多個部門以「、」分隔
+    org_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 原始部門路徑(留給日後依部門篩選;顯示用 `org_label`)
+    org_paths: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 多人共用的帳號:不得授 admin / announcer(T26 計畫書 §3.4,Benny 2026-12-03 核可)
+    shared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 最近一次名冊裡有沒有這個人
+    present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class DirectorySyncRun(Base):
+    """一次名冊同步的紀錄:誰、何時、數量。**不存名冊內容**。"""
+
+    __tablename__ = "directory_sync_run"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    synced_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    actor_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    # portal 產生名冊的時間(UTC);portal 沒給時為 NULL
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total: Mapped[int] = mapped_column(Integer, nullable=False)
+    added: Mapped[int] = mapped_column(Integer, nullable=False)
+    disabled: Mapped[int] = mapped_column(Integer, nullable=False)
+    changed: Mapped[int] = mapped_column(Integer, nullable=False)
+    gone: Mapped[int] = mapped_column(Integer, nullable=False)

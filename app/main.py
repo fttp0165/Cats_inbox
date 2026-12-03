@@ -15,6 +15,8 @@
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -22,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import __version__
 from app import clock as clock_module
 from app.config import get_settings
-from app.oidc import OidcClient, OidcError
+from app.oidc import LoginFailed, OidcClient, OidcError, log_event
 
 
 def create_app(*, transport=None, clock=None) -> FastAPI:
@@ -46,9 +48,15 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     app = FastAPI(
         title="cats-inbox",
         version=__version__,
-        # OpenAPI 文件也掛在子路徑下,避免與平台其他 App 的 /docs 撞路徑
-        docs_url=f"{settings.base_path}/docs",
-        openapi_url=f"{settings.base_path}/openapi.json",
+        # T23:自動產生的 API 文件端點**全部關閉**(SAS-14、SAZ-08、SIS-11、UXF-13)。
+        #   🔴 Swagger UI 的 HTML 引用外部 CDN —— 違反契約 §4.10「禁外部 CDN」,又被本服務自己的
+        #      CSP 擋成白頁:既違規又沒用;openapi.json 免登入就能讀,列出全部端點(含推送 API)。
+        #   推送來源的對接文件是 `docs/來源接入指南.md`。schema 仍由 FastAPI 產生,
+        #   `app.openapi()` 照樣可呼叫(測試用它守推送契約,見 test_push.py)。
+        #   ⚠ `redoc_url` 也要明寫 None:它的預設值是根路徑 `/redoc`,不寫就會留著一個沒人知道的端點。
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     # 所有路由統一掛前綴;新增路由一律加進這個 router,不要直接掛 app
@@ -115,6 +123,30 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
 
     # ── 安全標頭 + 逐請求 CSP nonce(T10,契約 §4.10「嚴格 CSP」)──────
     @app.middleware("http")
+    async def _access_log(request, call_next):
+        """本服務自己的存取紀錄:每個請求一行 JSON(T21)。
+
+        副作用: 每個請求印一行 `{"event": "http_request", ...}` 到 stdout
+
+        🔴 **只記路徑,不記查詢字串。** callback 的 `code` / `state` / `session_state`、
+           front-channel 的 `sid` 都在查詢字串裡 —— uvicorn 內建的 access log 會把整條 URL 記下來
+           (而且不是 JSON),所以映像以 `--no-access-log` 關掉它,改由這裡記(SDP-02、SIS-08)。
+        ⚠ `/inbox/health` 的 2xx 不記:Docker 健康檢查每 30 秒一次,一天 2,880 行會蓋掉真正的事件。
+           失敗的健康檢查照記 —— 那正是要看的。
+        ⚠ 不記 client IP:經 gateway 轉發,而它對除錯沒有幫助、又是一個人員相關的值。
+        """
+        import time
+
+        start = time.perf_counter()
+        response = await call_next(request)
+        path = request.url.path
+        if not (path == f"{settings.base_path}/health" and response.status_code < 400):
+            log_event("http_request", method=request.method, path=path,
+                      status=response.status_code,
+                      ms=round((time.perf_counter() - start) * 1000, 1))
+        return response
+
+    @app.middleware("http")
     async def _security_headers(request, call_next):
         """對**每一個**回應加上安全標頭,並發一個**這一次專用**的 CSP nonce。
 
@@ -158,6 +190,16 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         # 這兩個不屬於 CSP,但缺了同樣沒有症狀
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        # T23:動態回應一律 no-store(SAZ-10、PRC-11)。原本是逐路由手寫(9 處),而 JSON API
+        #   一支都沒有 —— 收件匣內容可能被瀏覽器或中間快取留住。與 CSP 同一個理由放在這裡:
+        #   逐路由加,下一支新路由會忘記,而忘記沒有症狀。
+        #   ⚠ 只在**沒有**設定時補,不覆寫路由自己明寫的值;同源靜態資源(`/assets/`)例外 ——
+        #     CSS 每次換頁都重抓是白費頻寬,而它不含任何人的資料。
+        path = request.url.path
+        if (path.startswith(f"{settings.base_path}/")
+                and not path.startswith(f"{settings.base_path}/assets/")
+                and "cache-control" not in response.headers):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # ── 靜態資源(T08)────────────────────────────────────────────────
@@ -183,20 +225,49 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "forbidden": ("沒有這個功能的權限", "你的帳號目前沒有開通這個功能。把待開通頁上的識別碼交給管理員即可開通。"),
         "csrf_failed": ("頁面已過期", "這個頁面開太久了(或你在別的分頁重新登入過)。請重新整理後再送出一次。"),
         "not_found": ("找不到這個頁面", "網址可能打錯了,或這則內容已經不存在。"),
+        # ── T19:原本這些情況對瀏覽器是「發生錯誤,請稍後再試」或裸 JSON ──
+        # 🔴 session_expired:IdP session 逾時 / 續期失敗。文案原本叫人「稍後再試」,而該做的是重新登入。
+        "session_expired": ("登入已過期", "你的登入已經過期(閒置太久或已在別處登出)。請重新登入。"),
+        "login_failed": ("登入沒有完成", "登入流程中斷了(取消登入、按了上一頁,或在登入頁停留太久)。請重新登入一次。"),
+        "cannot_disable_own_admin": ("不能停用自己的管理員角色", "停用自己的 admin 會讓你失去後台,而且重新登入也救不回來。需要的話請另一位管理員操作。"),
+        "confirm_required": ("請確認清除所有人", "整批清除會清掉所有人的顯示名稱快取。若確定要做,請勾選「確認清除所有人」後再送出;只清一個人請填 sub。"),
+        "user_not_found": ("查無此人", "本地與平台名冊都沒有這個人。先按角色後台的「從平台同步」,或請對方登入一次。"),
+        # ── T26:平台名冊同步。🔴 失敗類一律寫明「沒有寫入任何資料」—— 管理員最需要知道的就是這一句 ──
+        "directory_wrong_person": ("登入的帳號不一樣", "同步途中確認到的帳號和目前後台登入的帳號不同,已停止;沒有寫入任何資料。請登出後以自己的帳號重新登入,再按一次「從平台同步」。"),
+        "directory_step_up_failed": ("同步沒有完成", "向登入服務確認身分的步驟沒有完成;沒有寫入任何資料。請回角色後台再按一次「從平台同步」。"),
+        "directory_unavailable": ("平台名冊暫時取不到", "平台名冊暫時取不到(連不上、逾時,或回傳的資料不完整);沒有寫入任何資料。請過幾分鐘再按一次「從平台同步」;持續發生請通知平台管理員。"),
+        "directory_denied": ("平台名冊暫時取不到", "平台拒絕了這次讀取:本服務尚未獲准讀名冊,或你的帳號沒有 directory-sync 角色;沒有寫入任何資料。請通知平台管理員。"),
+        "directory_preview_gone": ("預覽已失效", "名冊預覽只保留 10 分鐘,而且寫入一次就作廢。請回角色後台重新按「從平台同步」。"),
+        "person_disabled": ("這個帳號在平台上已停用", "平台上已停用的帳號(多半是離職)不能再授角色。"),
+        "shared_account_not_allowed": ("共用帳號不能拿這個角色", "共用帳號背後不只一個人,稽核認不出是誰,所以不能持有 admin 或 announcer。reader 可以照常開。"),
+        "method_not_allowed": ("這個網址不能直接開啟", "這是表單送出用的網址,請回到原本的頁面操作。"),
+        "validation_failed": ("送出的內容不完整", "有欄位沒有填或格式不對。請回到原本的頁面重新填寫。"),
+        "bad_request": ("送出的內容不正確", "請回到原本的頁面修正後再送出。"),
+        "idp_unavailable": ("登入服務暫時連不上", "請過一分鐘再重新登入;持續發生請通知平台管理員。"),
     }
+    # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
+    _STATUS_FALLBACK = {400: "bad_request", 401: "not_authenticated", 404: "not_found",
+                        405: "method_not_allowed", 422: "validation_failed", 503: "idp_unavailable"}
 
     def _wants_html(request) -> bool:
         """這個請求是瀏覽器在看頁面嗎(而不是程式在呼叫 API)。"""
         return ("text/html" in request.headers.get("accept", "")
                 and "/api/" not in request.url.path)
 
-    def _error_page(request, status: int, code: str):
-        """算繪錯誤頁(狀態碼照舊)。"""
-        title, text = _ERROR_TEXT.get(code, ("發生錯誤", "請稍後再試,或回收件匣。"))
+    def _error_page(request, status: int, code: str, *, text_key: str | None = None):
+        """算繪錯誤頁(狀態碼照舊)。
+
+        參數: code — 畫面上顯示的錯誤代碼;text_key — 文案的鍵(預設 = code;
+              沒有專屬文案時依狀態碼退回通用文案,T19)
+        """
+        key = text_key or code
+        if key not in _ERROR_TEXT:
+            key = _STATUS_FALLBACK.get(status, key)
+        title, text = _ERROR_TEXT.get(key, ("發生錯誤", "請稍後再試,或回收件匣。"))
         return _error_templates.TemplateResponse(
             request=request, name="error.html", status_code=status,
             context={"base_path": settings.base_path, "code": code, "status": status,
-                     "title": title, "text": text,
+                     "title": title, "text": text, "kind": key,
                      "login_url": f"{settings.base_path}/oidc/login"},
             headers={"Cache-Control": "no-store"},
         )
@@ -204,10 +275,22 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     @app.exception_handler(StarletteHTTPException)
     def _http_error_handler(request, exc: StarletteHTTPException):
         """路由不存在等 Starlette 層錯誤:瀏覽器給頁面,其餘維持 FastAPI 預設的 JSON 形狀。"""
-        if exc.status_code == 404 and _wants_html(request):
-            return _error_page(request, 404, "not_found")
+        # T19:404 以外(405 方法不允許等)對瀏覽器也給頁面。
+        if _wants_html(request):
+            code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+            return _error_page(request, exc.status_code, code)
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
                             headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request, exc: RequestValidationError):
+        """表單或參數驗證失敗(422,T19):瀏覽器給頁面,其餘維持 FastAPI 預設的 `{"detail": [...]}`。
+
+        ⚠ 頁面不列出是哪一個欄位、值是什麼 —— 原值可能是公告內容(不回彈、不進畫面)。
+        """
+        if _wants_html(request):
+            return _error_page(request, 422, "validation_failed")
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(OidcError)
     def _oidc_error_handler(request, exc: OidcError):
@@ -225,7 +308,12 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         #    `/inbox/api/v1/…` —— 所以服務呼叫方永遠走下面的 JSON 分支並拿到標頭。
         #    ⚠ 只留任一邊都不會有測試以外的症狀:少了上半,真人看到裸 JSON;
         #      少了下半,來源系統的 SDK 拿不到 `WWW-Authenticate` 而無從判斷該重取 token。
-        if exc.status_code in (401, 403, 404) and _wants_html(request):
+        # T19:登入流程本身的失敗一律「登入沒有完成」+ 重新登入(畫面只顯示代碼)。
+        if isinstance(exc, LoginFailed) and _wants_html(request):
+            return _error_page(request, exc.status_code, exc.code, text_key="login_failed")
+        # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
+        # T26:502 = 平台名冊取不到(對瀏覽器同樣給頁面,寫明「沒有寫入任何資料」)。
+        if exc.status_code in (400, 401, 403, 404, 502, 503) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code)
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers

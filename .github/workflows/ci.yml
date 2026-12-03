@@ -88,6 +88,20 @@ jobs:
           print("✅ cats_inbox_models 已建立")
           PY
 
+      # T22:備份 / 還原演練的功能測試要用**與資料庫同一主版本**的 pg 用戶端。
+      # 🔴 2026-12-03 實測:runner 內建的 pg_dump 是 17,寫出 PG 15 不認得的 `SET transaction_timeout`,
+      #    pg_restore 失敗(ci 0a48fd1)。正式機在 `cats-inbox-pg` 容器裡跑,用戶端與 server 同版 ——
+      #    CI 裝 15 版用戶端,照同一個條件測;測試會自動優先使用 /usr/lib/postgresql/15/bin。
+      - name: install postgresql-client-15 (same major as the service)
+        # ⚠ runner 預設沒有 PostgreSQL 官方套件庫(PGDG)—— 直接裝會 `Unable to locate package`
+        #   (ci 1875edb 實測)。先用 postgresql-common 附的腳本加 PGDG,再裝 15 版用戶端。
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-15
+          /usr/lib/postgresql/15/bin/pg_dump --version
+
       # run_all.sh 同時跑 bash 與 pytest;新增測試檔會自動被撿起,CI 設定不必再改。
       # 🔴 run_all.sh 在找不到 pytest 時視為失敗而非跳過——「沒跑」不得與「跑過且綠」長得一樣。
       - name: run all tests
