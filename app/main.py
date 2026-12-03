@@ -118,6 +118,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         app.state.oidc = oidc
         app.state.session_store = store
         app.state.clock = now
+        # T34:共用版面的更新說明要組「知道了」的表單路徑與回原頁的 `next`(context processor 拿不到 settings)
+        app.state.base_path = settings.base_path
 
     app.include_router(router)
 

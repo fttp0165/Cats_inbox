@@ -61,6 +61,31 @@
     </div>
   </nav>
 
+  {# T34:新版上線後的更新說明。`whats_new` 由 app/templating.py 的 context processor 給
+     (app/whats_new.py::for_request):只在登入後、且有這個人用得到的條目時才有值。
+     🔴 零 JS:`<dialog open>` 直接算繪成開著的;關閉一律經「知道了」的 POST(要設 cookie,
+        `<form method="dialog">` 不經伺服器、設不了,換頁又會跳)。
+     🔴 條目文字是純文字,照常跳脫;不得加 `|safe`(這裡的字會顯示給全公司)。 #}
+  {% if whats_new %}
+    <div class="whats-new-backdrop" aria-hidden="true"></div>
+    <dialog open class="whats-new" aria-labelledby="whats-new-title">
+      <h2 id="whats-new-title" class="whats-new-title">{{ icons.icon("info", 20) }}站內信更新了</h2>
+      {% for rel in whats_new.releases %}
+        <section class="whats-new-release">
+          <h3 class="whats-new-version">v{{ rel.version }} <span class="whats-new-date">{{ rel.date }}</span></h3>
+          <ul class="whats-new-list">
+            {% for text in rel.notes %}<li>{{ text }}</li>{% endfor %}
+          </ul>
+        </section>
+      {% endfor %}
+      <form method="post" action="{{ whats_new.action }}" class="whats-new-actions">
+        <input type="hidden" name="csrf_token" value="{{ whats_new.csrf_token }}">
+        <input type="hidden" name="next" value="{{ whats_new.next }}">
+        <button type="submit" class="btn btn-primary">知道了</button>
+      </form>
+    </dialog>
+  {% endif %}
+
   <main class="container app-main {% block main_class %}{% endblock %}">
     {% block content %}{% endblock %}
   </main>

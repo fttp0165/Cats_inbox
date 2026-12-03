@@ -115,6 +115,18 @@ def _identity_context(request) -> dict:
     return {"identity": identity_label(getattr(request.state, "session", None))}
 
 
+def _whats_new_context(request) -> dict:
+    """Jinja context processor:這一頁要不要跳更新說明(T34)。
+
+    回傳: {"whats_new": None 或 app/whats_new.py::for_request 的結果}
+    副作用: 無
+    🔴 與 `_identity_context` 同一個理由用 context processor:每一頁自動拿到,不靠 router 記得傳。
+    """
+    from app.whats_new import for_request
+
+    return {"whats_new": for_request(request)}
+
+
 def make_templates() -> Jinja2Templates:
     """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器與全域 `app_version`)。
 
@@ -124,7 +136,7 @@ def make_templates() -> Jinja2Templates:
     """
     templates = Jinja2Templates(
         directory=str(Path(__file__).parent / "templates"),
-        context_processors=[_identity_context],
+        context_processors=[_identity_context, _whats_new_context],
     )
     templates.env.filters["taipei"] = taipei
     # T29:頁尾標示版本。🔴 唯一來源是 `app.__version__`(第八條4 的常數,release-image 驗它 = tag = compose);

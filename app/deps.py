@@ -119,4 +119,10 @@ def current_identity(request: Request) -> tuple[str, list[str]]:
             # session 有效但本地查無此人:帳號被刪掉了。當成未認證處理,
             # 讓他重新登入時走一次首登流程。
             raise OidcError(401, "not_authenticated", "本地查無此身分")
-        return user.sub, user.active_roles()
+        # 在 session 關閉前取值(關閉後 ORM 物件可能已失效)
+        sub, roles = user.sub, user.active_roles()
+    # T34:讓共用版面的 context processor 知道這個人有哪些能力(更新說明只列他用得到的條目)。
+    #   與 T08e 放 `request.state.session` 同一個做法:集中在這裡,新頁面自動拿到,
+    #   不靠每個 router 記得多傳一個參數。⚠ 只供**顯示**用;授權判定仍一律走 `require_capability`。
+    request.state.roles = roles
+    return sub, roles

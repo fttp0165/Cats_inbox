@@ -274,6 +274,27 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 }
 .app-footer-brand { letter-spacing: .04em; }
 
+/* ── 更新說明視窗(T34)─────────────────────────────────────────────────
+   零 JS:`<dialog open>` 是非強制回應(non-modal)的,瀏覽器不會自己畫遮罩、也不會置中,
+   所以位置與遮罩都在這裡用 fixed 定位做。寬度 = min(560px, 視窗寬 − 兩側各 16px)。 */
+.whats-new-backdrop { position: fixed; inset: 0; background: rgba(27, 36, 48, .38); z-index: 1040; }
+.whats-new {
+  position: fixed; top: 10vh; left: 50%; transform: translateX(-50%); margin: 0;
+  width: min(560px, calc(100vw - 32px)); max-height: 80vh; overflow-y: auto; z-index: 1050;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+  color: var(--ink); box-shadow: var(--shadow-hover); padding: 1.4rem 1.5rem 1.2rem;
+}
+.whats-new-title {
+  display: flex; align-items: center; gap: .5rem; font-size: 1.15rem; font-weight: 700;
+  margin: 0 0 .9rem; color: var(--brand-ink);
+}
+.whats-new-release + .whats-new-release { border-top: 1px solid var(--line); margin-top: .8rem; padding-top: .8rem; }
+.whats-new-version { font-size: .95rem; font-weight: 700; margin: 0 0 .4rem; }
+.whats-new-date { color: var(--muted); font-weight: 400; font-size: .82rem; margin-left: .35rem; }
+.whats-new-list { margin: 0; padding-left: 1.2rem; color: var(--ink-soft); }
+.whats-new-list li + li { margin-top: .3rem; }
+.whats-new-actions { display: flex; justify-content: flex-end; margin-top: 1.1rem; }
+
 /* ── 手機寬 ───────────────────────────────────────────────────────────── */
 @media (max-width: 575.98px) {
   .app-main { padding-top: 1.25rem; }
@@ -285,4 +306,5 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
   .msg-card { padding: .9rem 1rem .9rem 1.15rem; }
   .form-card { padding: 1.1rem; }
   .hero-card { padding: 1.6rem 1.25rem; }
+  .whats-new { top: 1rem; max-height: calc(100vh - 2rem); padding: 1.1rem 1.1rem 1rem; }
 }

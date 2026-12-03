@@ -33,6 +33,8 @@ from app.authz import (
     require_capability,
 )
 from app.csrf import csrf_token_for, require_csrf
+from app.deps import current_identity
+from app import whats_new
 from app.db import session_scope
 from app.oidc import log_event
 from app.repo import (
@@ -349,5 +351,35 @@ def build_inbox_router(*, settings) -> APIRouter:
                     n_ann += 1
         log_event("read_all", sub=sub, messages=n_msg, announcements=n_ann)
         return _back()
+
+    @router.post("/whats-new/seen", include_in_schema=False)
+    def whats_new_seen(
+        request: Request,
+        next_: str = Form("", alias="next"),
+        identity=Depends(current_identity),
+        _csrf=Depends(require_csrf),
+    ):
+        """更新說明的「知道了」(T34):記住這個瀏覽器看過當前版,303 回原頁。
+
+        參數: next — 要回去的路徑(只接受 `/inbox/` 底下,見 `whats_new.safe_next`)
+        回傳: 303 + Set-Cookie `inbox_seen_version=<執行中的版號>`
+        錯誤: 未登入 → 401;CSRF 不符 → 403
+        副作用: 只設 cookie,不寫資料庫、不寫 log(沒有值得留的事件)
+
+        🔴 cookie 的值**一律是伺服器的 `__version__`**,不收表單送來的版號 ——
+           收了的話,有人送一個很大的版號就能讓自己以後再也看不到說明;
+           無害,但「前端傳入的值一律不採信」是本專案的規矩(憲法 A.3)。
+        🔴 相依的順序:先認身分(401)再驗 CSRF(403)—— 未登入的人該被叫去登入,
+           不是被告知「token 不符」。
+        """
+        import app as _app
+
+        resp = RedirectResponse(whats_new.safe_next(next_, settings.base_path), status_code=303)
+        resp.set_cookie(
+            whats_new.SEEN_COOKIE, _app.__version__,
+            max_age=whats_new.SEEN_COOKIE_MAX_AGE,
+            **request.app.state.session_store.cookie_kwargs(settings.base_path),
+        )
+        return resp
 
     return router
