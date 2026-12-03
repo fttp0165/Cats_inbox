@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cats-inbox 管理員所有人列表計畫書(平台名冊同步)</title>
+<style>
+:root { color-scheme: light; }
+body { background:#ffffff; color:#1f2328; margin:0 auto; padding:2rem 1.2rem 4rem;
+       max-width:60rem; line-height:1.65;
+       font-family:-apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",
+                   "PingFang TC",sans-serif; }
+h1 { font-size:1.7rem; border-bottom:2px solid #d0d7de; padding-bottom:.4rem; }
+h2 { font-size:1.35rem; border-bottom:1px solid #d8dee4; padding-bottom:.3rem; margin-top:2.2rem; }
+h3 { font-size:1.12rem; margin-top:1.8rem; }
+h4 { font-size:1rem; margin-top:1.4rem; }
+p, li { overflow-wrap:break-word; }
+a { color:#0b57d0; }
+code { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:4px;
+       padding:.08em .35em; font-size:.92em;
+       font-family:ui-monospace,SFMono-Regular,Consolas,"Noto Sans Mono CJK TC",monospace; }
+pre { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:6px;
+      padding: .8rem 1rem; overflow-x:auto; line-height:1.5; }
+pre code { background:none; border:none; padding:0; }
+blockquote { margin:1rem 0; padding:.5rem 1rem; border-left:4px solid #c9d1d9;
+             background:#f8f9fb; color:#4b535d; }
+blockquote p { margin:.35rem 0; }
+.tablewrap { overflow-x:auto; margin:1rem 0; }
+table { border-collapse:collapse; font-size:.95em; min-width:50%; }
+th, td { border:1px solid #d0d7de; padding:.4rem .65rem; text-align:left; vertical-align:top; }
+th { background:#f6f8fa; }
+tr:nth-child(even) td { background:#fbfcfd; }
+hr { border:none; border-top:1px solid #d0d7de; margin:2rem 0; }
+figure.svg { margin:1.2rem 0; text-align:center; }
+figure.svg svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<h1>cats-inbox 管理員所有人列表計畫書(平台名冊同步)</h1>
+<p><strong>建立日期:</strong> 2026-12-03 11:55<br><strong>最後更新:</strong> 2026-12-03 11:55<br><strong>版本:</strong> v1.0<br><strong>對應任務:</strong> <strong>T26</strong>(本服務)、<strong>T27</strong>(uvicorn 自身 log 改單行 JSON,同一版發)<br><strong>需求來源:</strong> Benny 2026-12-03「管理者要有所有人列表」;上承 2026-12-02「從cats-portal 導入全部使用者名單」「要有成員列表」(<code>docs/plans/優化計畫書.md</code> §5.1 第 1、2 列)<br><strong>性質:</strong> 🔵 <strong>待核可</strong>(第二條3:大任務先計畫、經確認才動工)。§6 三個決定不回覆 = 照建議。</p>
+<hr>
+<h2>0. 一頁摘要</h2>
+<div class="tablewrap"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td><strong>要解決什麼</strong></td><td>角色後台 <code>/inbox/admin/users</code> 只列<strong>登入過本服務的人</strong>(正式站目前 2 人)。管理員看不到全公司,也無法在對方登入前先給角色(例如先給人資 <code>announcer</code>)</td></tr><tr><td><strong>怎麼做</strong></td><td>管理員按「從平台同步」→ 取 portal 的平台名冊(<code>GET /v1/s2s/directory</code>,契約 §11.10 使用者代辦)→ 看預覽 → 確認寫入。角色後台改為<strong>所有人列表</strong>:名冊 ∪ 本地使用者</td></tr><tr><td><strong>誰看得到</strong></td><td>只有 <code>admin</code>(能力 <code>manage_roles</code>)。能力表<strong>不加新能力</strong>(<code>test_capability_table_is_exactly_this</code> 不動)</td></tr><tr><td><strong>對資料的影響</strong></td><td>🟡 新 migration <code>0004</code>:<strong>只加兩張表</strong>(<code>directory_person</code>、<code>directory_sync_run</code>);既有表不 UPDATE、不刪</td></tr><tr><td><strong>要 portal 做的</strong></td><td>4 項(§4):<code>DIRECTORY_AZP</code> 加 <code>cats-inbox</code>(portal-admin 換版)、<code>client-cats-inbox.sh --directory</code>、契約 §11.8 登記、把 <code>directory-sync</code> 指派給 Benny</td></tr><tr><td><strong>估時</strong></td><td>本服務 <strong>T26 約 9 h</strong>、<strong>T27 約 1 h</strong>;portal 側約 2 h;VM 約 30 分(portal-admin 換版 + client 腳本 + 本服務 <code>0.1.6</code> 含 <code>0004</code>,先備份)</td></tr><tr><td><strong>發版</strong></td><td>下一版 <strong><code>0.1.6</code></strong> = T26 + T27</td></tr></tbody></table></div>
+<hr>
+<h2>1. 目標與不做的事</h2>
+<p><strong>目標</strong></p>
+<ol><li>管理員在一頁看到<strong>全公司所有帳號</strong>:帳號、中英文名、部門、平台狀態(啟用 / 停用 / 共用帳號)、在本服務是否登入過、角色。</li><li>管理員可對<strong>名冊裡、還沒登入過</strong>的人先派角色;對方第一次登入就有。</li><li>名冊<strong>由人按鈕同步</strong>,有預覽、有稽核;任何失敗不寫入半份名冊。</li></ol>
+<p><strong>不做(本版)</strong></p>
+<ul><li>人對人寄信、給寄件人的成員列表、依 <code>shared</code> 自動開通 <code>sender</code> —— 屬 M6(T16a–d)。本版建好的名冊是它們的資料來源。</li><li>定時自動同步 —— 本服務沒有排程器;名冊 API 的設計是「某個真人取走」(手冊 §2),不給 service account。</li><li>存 email —— 本服務目前用不到(Email 併寄 N2 未定),<strong>不落地</strong>(資料最少化)。工號同理不存。</li><li>搜尋框 —— 全公司約 200–300 人,本版整頁列出 + 篩選(§3.3);超過 1000 人再加分頁與搜尋。</li></ul>
+<hr>
+<h2>2. 現況(實測)</h2>
+<div class="tablewrap"><table><thead><tr><th>項目</th><th>現況</th><th>證據</th></tr></thead><tbody><tr><td>角色後台資料來源</td><td>只有 <code>app_user</code>(首登才建列)</td><td><code>app/routes_admin.py:57</code> <code>db.query(AppUser)</code></td></tr><tr><td>對未登入的人派角色</td><td>404 <code>user_not_found</code>(T20 防呆)</td><td><code>app/routes_admin.py:126</code></td></tr><tr><td>正式站本地使用者</td><td>2 人</td><td>VM 2026-12-03 還原演練:<code>app_user:2 列</code></td></tr><tr><td>portal 名冊 API</td><td>已上線,呼叫方白名單 <code>training</code>、<code>sporton-core</code></td><td>portal <code>portal-admin/app/s2s.py:178</code> <code>DIRECTORY_AZP</code></td></tr><tr><td>名冊 API 呼叫條件</td><td>操作者本人 token 經 step-up 帶 <code>directory:read</code>(<code>aud</code> 含 <code>portal-admin</code>)、<code>azp</code> 在白名單、<code>resource_access.&lt;azp&gt;.roles</code> 含 <code>directory-sync</code></td><td>portal <code>DOCS/cats-portal_平台名冊API手冊.md</code> §2、§3</td></tr><tr><td>網路</td><td><code>cats-inbox-api</code> 已在 <code>cats-edge</code>;<code>portal-admin:8080</code> 只在 <code>cats-edge</code> 內網</td><td>本 repo <code>docker-compose.yml</code>;手冊 §1</td></tr></tbody></table></div>
+<hr>
+<h2>3. 設計</h2>
+<h3>3.1 同步流程(零 JS)</h3>
+<ol><li>角色後台「從平台同步」按鈕 → <code>GET /inbox/admin/directory/sync</code>(要 <code>manage_roles</code>)。</li><li>本服務另起一次 OIDC 授權(<strong>step-up</strong>):<code>scope=openid directory:read</code>,新的 state / nonce / PKCE;Keycloak 已有 SSO session,<strong>不會再要密碼</strong>,直接帶 code 回到既有的 callback。</li><li>callback 依交易種類分流:換到 token → 驗 id_token(nonce、<code>at_hash</code>)→ 🔴 <strong>token 的 <code>sub</code> 必須等於目前 session 的 <code>sub</code></strong>,不符一律 400、不呼叫名冊(同一瀏覽器中途換了人)。</li><li>後端<strong>立刻</strong>以這張 access token 呼叫 <code>http://portal-admin:8080/v1/s2s/directory</code>(逾時 10 秒)。&lt;br&gt;🔴 這組 token <strong>不寫進 session、不落地、不進 log</strong>,呼叫完即丟;登入 session 的 token 原封不動。</li><li>portal 回 401 / 500 / 502 或逾時 → 錯誤頁「名冊暫時取不到,沒有寫入任何資料」,<strong>零寫入</strong>(手冊 §5:半份名冊會讓沒讀到的人被當成「平台沒有」)。</li><li>成功 → 計算預覽(新增 N、停用 M、資料異動 K、共用帳號 S、從平台消失 G),存在<strong>伺服器記憶體</strong>、綁操作者 <code>sub</code>、10 分鐘過期 → 轉到 <code>/inbox/admin/directory/preview</code>。</li><li>預覽頁按「寫入」(POST + CSRF)→ 以 <code>sub</code> 為鍵 upsert → 記一筆 <code>directory_sync_run</code> → <code>log_event("directory_synced", actor=…, added=…, disabled=…, changed=…)</code>(<strong>只有數字與 sub</strong>)。</li></ol>
+<h3>3.2 資料(migration <code>0004</code>,只加表)</h3>
+<div class="tablewrap"><table><thead><tr><th>表</th><th>欄位</th><th>說明</th></tr></thead><tbody><tr><td><code>directory_person</code></td><td><code>sub</code>(PK)、<code>username</code>、<code>name_zh</code>、<code>name</code>、<code>org_label</code>(部門顯示名,同步時由 <code>org[]</code> 組好)、<code>org_paths</code>(JSON)、<code>enabled</code>、<code>shared</code>、<code>present</code>(這次名冊裡有沒有)、<code>synced_at</code></td><td>🔴 <strong>不設外鍵到 <code>app_user</code></strong>:名冊裡的人多半沒登入過(同 <code>message.recipient_sub</code> 的理由)</td></tr><tr><td><code>directory_sync_run</code></td><td><code>id</code>、<code>synced_at</code>、<code>actor_sub</code>、<code>generated_at</code>(portal 給的)、<code>total</code>、<code>added</code>、<code>disabled</code>、<code>changed</code>、<code>gone</code></td><td>誰、何時、同步了什麼數量;不存名冊內容</td></tr></tbody></table></div>
+<ul><li><code>enabled=false</code> 的人<strong>標停用、不刪</strong>;名冊裡消失的人標 <code>present=false</code>、不刪(歷史訊息要對得回是誰)。</li><li>🔴 名冊<strong>不參與授權判定</strong>:角色仍只看 <code>user_role</code>;身分只認 <code>sub</code>(契約 §4.2.2)。以源碼檢查釘住(同 <code>display_name</code> 的做法)。</li><li>⚠ 優化計畫書 §5.3 ⑨ 原把 <code>0004</code> 留給 M6 對話串;改由本任務使用,M6 順延為 <code>0005</code>(本次一併回寫計畫書,第二條5)。</li></ul>
+<h3>3.3 所有人列表(<code>/inbox/admin/users</code> 改版)</h3>
+<ul><li>資料 = <code>directory_person</code> ∪ <code>app_user</code>(以 <code>sub</code> 合併)。沒同步過名冊時,行為與現在相同,頁首提示「尚未同步平台名冊」。</li><li>欄位:帳號 · 中文名 / English · 部門 · 平台狀態(<code>啟用</code> / <code>已停用</code> / <code>共用帳號(多人使用)</code>)· 本服務(<code>最後登入 日期</code> / <code>未登入過</code>)· 角色開關(沿用 T20 的「停用 / 啟用」按鈕)。</li><li>篩選(GET 參數,值都不是個資):<code>全部 / 登入過 / 未登入過 / 共用帳號 / 已停用</code>。排序:部門 → 帳號。</li><li>頁首顯示上次同步:時間(台北)、操作者、總數。</li></ul>
+<h3>3.4 對未登入的人先派角色</h3>
+<ul><li><code>POST /inbox/admin/users/roles</code> 的對象:本地有 → 照舊;本地沒有但<strong>名冊裡有、啟用中</strong> → 建 <code>app_user</code>(<code>last_login_at</code> 空)再授角色;兩邊都沒有 → 404(T20 原規則)。</li><li>🔴 名冊裡 <code>enabled=false</code> → 400 <code>person_disabled</code>。</li><li>🔴 <strong>共用帳號不得授 <code>admin</code>、<code>announcer</code></strong> → 400 <code>shared_account_not_allowed</code>。理由:共用帳號背後不只一個人,稽核在它身上不成立(portal 憲法 OIDC 紅線第 4 例外);管理角色與發布公告必須認得到人。<code>reader</code> 照常;<code>sender</code> 依 §5.2 留到 M6。</li><li>首登時 <code>ensure_user_on_login</code> 遇到已存在的列:照舊補 <code>reader</code>(DEC-16)、比對 bootstrap 清單 —— 不需改。</li></ul>
+<h3>3.5 安全要點(逐條有測試)</h3>
+<ol><li>同步、預覽、寫入三個端點都要 <code>manage_roles</code>;<code>reader</code> / 無角色 → 403。</li><li>step-up 的授權 URL 帶 <code>directory:read</code>;<strong>一般登入的 URL 不得帶</strong>(否則每張登入 token 都讀得到全公司名冊,手冊 §2)。</li><li>token <code>sub</code> ≠ session <code>sub</code> → 400、不呼叫名冊。</li><li>portal 失敗 → 零寫入;預覽逾時或換人 → 不能寫入。</li><li>名冊 URL 固定為設定值(預設 <code>http://portal-admin:8080/v1/s2s/directory</code>),<strong>不接受任何 request 參數</strong>改寫(SSRF)。</li><li>log:<code>log_event</code> 新增欄位 <code>added</code>、<code>disabled</code>、<code>changed</code>、<code>gone</code>、<code>total</code> 進白名單(數字);姓名、帳號、部門不得進 log(T25 的 AST 守門延伸)。</li><li>名冊頁面輸出一律跳脫(姓名可由本人在 Keycloak 自改)。</li></ol>
+<hr>
+<h2>4. portal 側(cats-portal,分支 <code>claude/magical-carson-2vn1ns</code>,併入 PR #221)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>項目</th><th>檔案</th></tr></thead><tbody><tr><td>P1</td><td><code>DIRECTORY_AZP</code> 加 <code>cats-inbox</code> + 測試;portal-admin 升 <code>0.2.24</code></td><td><code>portal-admin/app/s2s.py</code>、<code>portal-admin/docker-compose.yml</code>、<code>tests/test_org_sync_directory.sh</code></td></tr><tr><td>P2</td><td><code>client-cats-inbox.sh --directory</code>:掛 optional scope <code>directory:read</code>(含 aud mapper)與 client role <code>directory-sync</code>;回讀驗證「不得是 default scope」(照 <code>client-sporton-core.sh</code>)</td><td><code>idp/bootstrap/client-cats-inbox.sh</code>、<code>tests/test_idp_client.sh</code></td></tr><tr><td>P3</td><td>契約 §11.8 加 cats-inbox <code>directory:read</code> 一列;名冊 API 手冊 §0 呼叫方清單</td><td><code>DOCS/帳號系統接入契約_SSO.md</code>、<code>DOCS/cats-portal_平台名冊API手冊.md</code></td></tr><tr><td>P4</td><td>dev-log + 待辦 + 開發計畫書回寫(portal 第六條4)</td><td><code>DOCS/dev-logs/</code>、<code>DOCS/cats-portal_待辦清單.md</code>、<code>DOCS/開發計畫書.md</code></td></tr></tbody></table></div>
+<p>VM(合併後,一次做完):<code>portal-admin/deploy.sh</code> → <code>client-cats-inbox.sh --directory</code>(同時完成 PR #221 的 EXT-15 <code>name_zh</code>)→ Keycloak 管理台把 <code>cats-inbox / directory-sync</code> 指派給 Benny → Benny 重新登入。</p>
+<hr>
+<h2>5. 測試(先紅後綠,第三條)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>紅測試</th><th>檔案</th></tr></thead><tbody><tr><td>1</td><td>非 admin 打同步 / 預覽 / 寫入 → 403</td><td><code>tests/test_directory.py</code></td></tr><tr><td>2</td><td>step-up 授權 URL 的 <code>scope</code> = <code>openid directory:read</code>;一般登入仍只有 <code>openid</code></td><td>同上</td></tr><tr><td>3</td><td>step-up token 的 <code>sub</code> 與 session 不同 → 400,名冊替身<strong>未被呼叫</strong></td><td>同上</td></tr><tr><td>4</td><td>portal 回 502 / 401 / 逾時 → 錯誤頁,兩張表零列</td><td>同上</td></tr><tr><td>5</td><td>預覽數字正確(新增 / 停用 / 異動 / 共用 / 消失);寫入後列表出現未登入的人、共用標記、停用標記;再同步一次冪等</td><td>同上</td></tr><tr><td>6</td><td>登入 session 的 access token 在同步前後相同;stdout 不含 step-up token 與任何姓名</td><td>同上</td></tr><tr><td>7</td><td>對名冊內未登入者派 <code>announcer</code> → 建列 + 授角色;對方登入後同時有 <code>reader</code> 與 <code>announcer</code></td><td><code>tests/test_admin_guard.py</code></td></tr><tr><td>8</td><td>停用者 → 400 <code>person_disabled</code>;共用帳號派 <code>admin</code> / <code>announcer</code> → 400;兩邊都沒有 → 404(T20 原測試)</td><td>同上</td></tr><tr><td>9</td><td>名冊欄位不出現在授權判定路徑(源碼檢查)</td><td><code>tests/test_authz.py</code></td></tr><tr><td>10</td><td>migration <code>0004</code> up → down → up(PG 15 CI、本機 PG 16)</td><td><code>tests/test_schema.py</code></td></tr><tr><td>11</td><td>T27:uvicorn 啟動訊息與未處理例外在 stdout 為單行 JSON(含 <code>ts</code>、<code>level</code>)</td><td><code>tests/test_log_redline.py</code></td></tr></tbody></table></div>
+<p>測試資料一律 fixture 假名冊(虛構姓名與 UUID),不放真實人員資料。</p>
+<hr>
+<h2>6. 要 Benny 決定的(不回覆 = 照建議)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>題目</th><th>建議</th><th>其他選項</th></tr></thead><tbody><tr><td>①</td><td>本版範圍</td><td><strong>A:所有人列表 + 對未登入者先派角色</strong>(管理員最常要做的就是「先開好再通知對方」;+1.5 h)</td><td>B:只有列表,派角色仍要對方先登入</td></tr><tr><td>②</td><td>共用帳號能不能當 <code>admin</code> / <code>announcer</code></td><td><strong>不能</strong>(§3.4;稽核在共用帳號上不成立)</td><td>可以,畫面加警示</td></tr><tr><td>③</td><td>portal 側放哪</td><td><strong>加進 PR #221 同一條分支</strong>(VM 上 client 腳本只要重跑一次,<code>name_zh</code> 與 <code>directory:read</code> 一起生效)</td><td>等 #221 合併後再開新 PR(VM 要跑兩次)</td></tr></tbody></table></div>
+<hr>
+<h2>7. 回滾</h2>
+<ul><li>程式:換回 <code>0.1.5</code> 映像。<code>0004</code> 只加表,舊程式不讀,<strong>不需 downgrade</strong>。</li><li>資料:<code>alembic downgrade 0003</code> 刪兩張新表;先派角色時建的 <code>app_user</code> 列留著無害(等於「先開好、還沒來」)。</li><li>portal:<code>DIRECTORY_AZP</code> 拿掉 <code>cats-inbox</code>、portal-admin 換回 <code>0.2.23</code>;Keycloak 拿掉 client role 指派即立即失效。</li></ul>
+<hr>
+<h2>8. 對現有資料的影響</h2>
+<p>🟡 <strong>加表</strong>(<code>0004</code>:<code>directory_person</code>、<code>directory_sync_run</code>)。既有 <code>app_user</code>、<code>user_role</code> <strong>不 UPDATE、不刪</strong>;只在管理員對未登入者派角色時 INSERT(與現在派角色同一種寫入)。<br>上 VM 前照 SOP §4.1 ① 先備份並演練還原。</p>
+<hr>
+<h2>版本歷史</h2>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.0</td><td>2026-12-03</td><td>Benny</td><td>初版:Benny「管理者要有所有人列表」;名冊同步(§11.10 使用者代辦)+ 角色後台改所有人列表 + 對未登入者先派角色;portal 側四項;T27 同版發</td></tr></tbody></table></div>
+</body>
+</html>
