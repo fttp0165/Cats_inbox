@@ -1,8 +1,8 @@
 # cats-inbox 發版 SOP
 
 **建立日期:** 2026-08-25 17:05
-**最後更新:** 2026-12-03 09:51
-**版本:** v1.12
+**最後更新:** 2026-12-03 15:03
+**版本:** v1.13
 **適用範圍:** cats-inbox 的每一次發版(打 tag → 建映像 → VM 換版)
 **權威依據:** 憲法**第八條**(發版儀式)+ 平台紅線(不用 `latest`、不在正式機建置)
 
@@ -135,6 +135,11 @@ curl -s -H "Authorization: Bearer $TOK" https://ghcr.io/v2/fttp0165/cats-inbox-a
 ## 3. 寫 Release(在 **GitHub UI**)
 
 **title 格式:** `vX.Y.Z — 一句話重點`
+
+🔴 **title 與 content 先寫成檔案進版控,再貼到 GitHub UI**(Benny 2026-12-03「以後都放在 github docs/ 下」):
+`docs/releases/cats-inbox_vX.Y.Z_Release內容.md`,隨常數改版那一批 commit 推上;
+title 與 content 各放一個程式碼區塊(GitHub 上有複製鈕)。Release 頁的內容以這個檔為準,
+dev-log 只寫指向,不另放一份。`v0.1.7` 起適用;更早各版的內容在各自的 D 編號 dev-log 裡。
 
 **content 必含四段,缺一不可**(第八條3):
 
@@ -364,6 +369,7 @@ sudo docker exec cats-inbox-api python3 tools/grant_admin.py --sub 貼sub
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.13 | 2026-12-03 | Benny | **§3 新增:Release 的 title 與 content 先寫成 `docs/releases/cats-inbox_vX.Y.Z_Release內容.md` 進版控**(Benny 2026-12-03「以後都放在 github docs/ 下」)。原本只寫在 dev-log 與 session 的暫存檔,使用者在 GitHub 上找不到;`v0.1.7` 起適用 |
 | v1.12 | 2026-12-03 | Benny | **§4 兩處錯誤更正**(D06 收尾 / 計畫書 S5;2026-12-02 換 `0.1.4` 時實際繞過):①`sed 's|cats-inbox-api:.*|…|'` 會連 `proxy_pass` 那行註解一起改,且 T24 起 compose 本身會變 → 改為**整份從 tag 抓**(先備份舊檔、`-f` 絕對路徑);②`curl http://127.0.0.1:8080/…` 從主機打不到(容器只 expose)→ 改為經 gateway 驗。另加「有 migration 的版本先做 §4.1 ①」的順序提示 |
 | v1.11 | 2026-12-03 | Benny | **§4.1 改用備份腳本與還原演練**(T22):①「先備份」由手動 `pg_dump` 到家目錄的明文 SQL 改為 `ops/backup.sh`(600、保留 14 份、驗可讀)+ `ops/restore-drill.sh`(一次性容器、逐表比對),**演練不一致不跑 migration**;新增排程(cron,台北 03:17)與 ④ 退版(只加表的 migration 換回舊映像即可;資料壞才從備份覆蓋) |
 | v1.10 | 2026-12-03 | Benny | **新增 §6「管理員被鎖在門外」**(T20):救回工具 `tools/grant_admin.py`(先 dry-run、對象須已存在、印出變更數);bootstrap 清單救不回被停用的 admin 的原因寫明 |
