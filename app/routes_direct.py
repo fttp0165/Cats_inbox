@@ -18,13 +18,14 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Form
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
 from app import direct
 from app.authz import CAP_READ_OWN, CAP_SEND_MESSAGE, require_capability
-from app.csrf import require_csrf
+from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
+from app.templating import make_templates, nav_context
 
 
 def build_direct_router(*, settings) -> APIRouter:
@@ -35,6 +36,53 @@ def build_direct_router(*, settings) -> APIRouter:
     """
     router = APIRouter()
     base = settings.base_path.rstrip("/")
+    templates = make_templates()
+
+    def _find_page(request: Request, roles, *, query: str | None, people, more: bool):
+        """找人頁(T16b)。query=None 表示 GET(還沒查);"" 表示送了空白查詢。"""
+        return templates.TemplateResponse(
+            request=request,
+            name="direct_new.html",
+            context={
+                **nav_context(roles, active="compose"),
+                "base_path": settings.base_path,
+                "csrf_token": csrf_token_for(request),
+                "query": query,
+                "people": people,
+                "more": more,
+                "limit": direct.FIND_LIMIT,
+                "body_max": direct.BODY_MAX,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.get("/t/new", include_in_schema=False)
+    def find_page(request: Request, identity=Depends(require_capability(CAP_SEND_MESSAGE))):
+        """找人(T16b):只有查詢表單,**不列任何人**(不把整份名冊倒出來)。
+
+        錯誤: 未登入 401;沒有 `send_message`(只有 reader)403
+        """
+        _sub, roles = identity
+        return _find_page(request, roles, query=None, people=[], more=False)
+
+    @router.post("/t/new", include_in_schema=False)
+    def find_people(
+        request: Request,
+        identity=Depends(require_capability(CAP_SEND_MESSAGE)),
+        _csrf=Depends(require_csrf),
+        q: str = Form(default=""),
+    ):
+        """找人結果:帳號 / 姓名子字串,最多 20 筆;每筆可展開寫第一則(送到 `/t/start`)。
+
+        🔴 以 **POST** 送出:查詢字串可能是一個人名,放在 URL 會進瀏覽器歷史、access log 與 Referer。
+        🔴 查詢字串**不進 log**(本專案紅線;計畫書 §3.6 的事件清單刻意沒有「查詢」)。
+        錯誤: 401 / 403(能力、CSRF)/ 400(超過 64 字、控制字元、不可見字元)
+        """
+        sub, roles = identity
+        query = direct.validate_query(q)
+        with session_scope() as s:
+            people, more = direct.find_people(s, sender_sub=sub, query=query)
+        return _find_page(request, roles, query=query, people=people, more=more)
 
     @router.post("/t/start", include_in_schema=False)
     def start(

@@ -170,6 +170,7 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
                 display_name=claims.get("name"),
                 bootstrap_admin_subs=settings.bootstrap_admin_subs,
                 auto_grant_reader=settings.auto_grant_reader,
+                auto_grant_sender=settings.auto_grant_sender,
             )
 
         return SessionData(

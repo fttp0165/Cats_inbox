@@ -24,6 +24,7 @@ from app.authz import (
     CAP_MANAGE_SOURCES,
     CAP_PUBLISH_ANNOUNCEMENT,
     CAP_READ_OWN,
+    CAP_SEND_MESSAGE,
     has_capability,
 )
 
@@ -161,6 +162,8 @@ def nav_context(roles, *, active: str) -> dict:
     return {
         "can_read": has_capability(roles, CAP_READ_OWN),
         "can_publish": has_capability(roles, CAP_PUBLISH_ANNOUNCEMENT),
+        # T16b:「寫信」入口(找人 → 寫第一則)。只有 `send_message` 才顯示 —— `reader` 點了會 403
+        "can_send": has_capability(roles, CAP_SEND_MESSAGE),
         "can_admin": has_capability(roles, CAP_MANAGE_ROLES),
         # 🔴 D07(2026-11-27 整併):推送來源登記頁(T14a)的入口旗標。
         #    那一頁是另一條分支加的,當時還沒有這個函式 —— 整併後它的入口

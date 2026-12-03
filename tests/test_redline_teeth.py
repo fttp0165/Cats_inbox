@@ -136,6 +136,8 @@ _ALLOWED_LOG_FIELDS = {
     "total", "added", "disabled", "changed", "gone",
     # T16a:人對人對話串的 id(與 message_id 同類;主旨、內文一律不得進 log)
     "thread_id",
+    # T16b:名冊寫入時補授 sender 的**人數**
+    "granted",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {

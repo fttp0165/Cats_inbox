@@ -35,6 +35,10 @@
         <span class="pill {{ 'pill-green' if auto_grant_reader else 'pill-amber' }}">
           自動授 reader:{{ '開啟' if auto_grant_reader else '關閉' }}
         </span>
+        {# T16b:「預設全員可寄」的開關(契約 §6 ③;portal 得單方撤回 → 關閉時要看得出來) #}
+        <span class="pill {{ 'pill-green' if auto_grant_sender else 'pill-amber' }}">
+          自動授 sender:{{ '開啟' if auto_grant_sender else '關閉' }}
+        </span>
       </p>
     </div>
     <div class="head-actions">

@@ -373,6 +373,7 @@ def build_admin_router(*, settings) -> APIRouter:
                 "all_roles": ALL_ROLES,
                 "base_path": settings.base_path,
                 "auto_grant_reader": settings.auto_grant_reader,
+                "auto_grant_sender": settings.auto_grant_sender,
                 # T08c:頁尾顯示本人 sub(零人名)、導覽列依能力顯示入口
                 "sub": sub,
                 **nav_context(roles, active="admin"),
@@ -595,9 +596,17 @@ def build_admin_router(*, settings) -> APIRouter:
         with session_scope() as db:
             counts = apply_snapshot(db, preview.snapshot, actor_sub=actor_sub,
                                     now=datetime.now(timezone.utc))
+            # T16b:名冊寫入之後,對已登入過、符合條件、沒有 sender 列的人補授(計畫書 §3.2 (5))。
+            #   🔴 同一個交易:名冊寫進去了而補授失敗,下一次寫入會再補;反過來(補授了而名冊沒寫)不可能發生。
+            granted = 0
+            if settings.auto_grant_sender:
+                from app.direct import backfill_auto_sender
+
+                granted = backfill_auto_sender(db)
         request.app.state.session_store.drop_preview(session_key_of(request))
         log_event("directory_synced", actor=actor_sub, total=counts["total"], added=counts["added"],
-                  disabled=counts["disabled"], changed=counts["changed"], gone=counts["gone"])
+                  disabled=counts["disabled"], changed=counts["changed"], gone=counts["gone"],
+                  granted=granted)
         return RedirectResponse(f"{settings.base_path}/admin/users", status_code=303)
 
     @router.post("/users/purge-display-names", include_in_schema=False)

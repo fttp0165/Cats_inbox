@@ -356,3 +356,124 @@ def list_threads(session: Session, *, sub: str) -> list[dict]:
         out.append({"id": tid, "other_sub": other, "last_at": at, "unread": int(n or 0)})
     return out
 
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T16b:自動授 `sender`(五條件 (1)(2)(5))與找人
+# ═══════════════════════════════════════════════════════════════════════
+FIND_LIMIT = 20          # 找人一次最多列幾筆(不把整份名冊倒出來)
+FIND_QUERY_MAX = 64      # 查詢字串上限(帳號 / 姓名子字串,不是全文檢索)
+AUTO_SENDER_GRANTED_BY = "auto_sender"
+
+
+def qualifies_for_auto_sender(person: DirectoryPerson | None) -> bool:
+    """名冊上的這個人能不能**自動**拿到 `sender`。
+
+    條件:名冊有、`enabled`、`present`、不是共用帳號。
+    ⚠ 計畫書 §3.2 (5) 寫「名冊裡有此人、`enabled` 且 `shared=false`」;本函式**多要求 `present`**
+      (T16b 計畫段設計 1):這一次同步沒看到的人多半已離職,收不到的人(T16a 收件人驗證)也不該自動能寄。
+    🔴 共用帳號不授:一個 `sub` 背後不只一個人,寄出去的訊息認不出是誰寫的(契約 §6 ③「共用帳號不可寄」)。
+    """
+    return bool(person and person.enabled and person.present and not person.shared)
+
+
+def grant_auto_sender_if_qualified(session: Session, sub: str) -> bool:
+    """登入時:符合條件就授 `sender`(`granted_by=auto_sender`)。
+
+    回傳: 這一次是否**新增**了一列
+    副作用: 可能 INSERT 一列 `user_role`
+    🔴 有列(含**已停用**的列)就不動 —— 後台停用的 sender 不會被下一次登入補回(五條件 (2))。
+       這個語意來自 `repo.grant_role`,這裡先查一次只是為了回傳「有沒有新增」。
+    """
+    from app.authz import ROLE_SENDER
+    from app.models import UserRole
+    from app.repo import grant_role
+
+    if not qualifies_for_auto_sender(session.get(DirectoryPerson, sub)):
+        return False
+    if session.scalar(select(UserRole).where(UserRole.sub == sub, UserRole.role == ROLE_SENDER)) is not None:
+        return False
+    grant_role(session, sub, ROLE_SENDER, granted_by=AUTO_SENDER_GRANTED_BY)
+    return True
+
+
+def backfill_auto_sender(session: Session) -> int:
+    """名冊寫入之後:對**已有本地列**、符合條件、且**沒有任何 `sender` 列**的人補授。
+
+    回傳: 補授人數
+    副作用: INSERT `user_role`(每人一列)
+    ⚠ 只看已有本地列(`app_user`)的人:沒登入過的人等他第一次登入時由 `ensure_user_on_login` 授 ——
+      這裡替名冊上兩百人建列,等於替從沒用過本服務的人建身分(計畫書 §3.2 (5)「對已登入過……的人補授」)。
+    🔴 「沒有任何 sender 列」包括**停用的列**:停用過的人不補回(五條件 (2))。
+    """
+    from app.authz import ROLE_SENDER
+    from app.models import AppUser, UserRole
+    from app.repo import grant_role
+
+    has_sender = select(UserRole.sub).where(UserRole.role == ROLE_SENDER)
+    candidates = session.scalars(
+        select(DirectoryPerson)
+        .join(AppUser, AppUser.sub == DirectoryPerson.sub)
+        .where(DirectoryPerson.sub.not_in(has_sender))
+        .order_by(DirectoryPerson.sub)).all()
+    n = 0
+    for person in candidates:
+        if qualifies_for_auto_sender(person):
+            grant_role(session, person.sub, ROLE_SENDER, granted_by=AUTO_SENDER_GRANTED_BY)
+            n += 1
+    session.flush()
+    return n
+
+
+def validate_query(q: str | None) -> str:
+    """找人的查詢字串:去頭尾空白;空白回空字串(=不查);超過 64 字、控制字元、不可見字元 → 400。
+
+    🔴 查詢字串可能是一個人名:**不進 log**、不進 URL(以 POST 送出;計畫書 §3.3)。
+       錯誤訊息也不回彈原值(`BadRequest` 的慣例)。
+    """
+    from app.validation import _CONTROL_CHARS
+
+    text = (q or "").strip()
+    if not text:
+        return ""
+    if _CONTROL_CHARS.search(text) or _INVISIBLE.search(text):
+        raise BadRequest("invalid_characters", "查詢含不允許的字元")
+    if len(text) > FIND_QUERY_MAX:
+        raise BadRequest("field_too_long", f"查詢超過 {FIND_QUERY_MAX} 字")
+    return text
+
+
+def _like_escape(text: str) -> str:
+    """LIKE 跳脫:`%`、`_`、`\\` 當一般字元(不跳脫的話查 `%` 會列出整份名冊)。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def find_people(session: Session, *, sender_sub: str, query: str) -> tuple[list[dict], bool]:
+    """以帳號 / 中文名 / 英文名的子字串(不分大小寫)找收得到信的人。
+
+    參數: sender_sub — 查的人(排除自己);query — **已過 `validate_query`** 的字串
+    回傳: ([{"sub", "username", "name_zh", "name", "org"}, ...](依帳號排序,≤ 20), 是否還有更多)
+    副作用: 無(只讀)
+    條件與 `check_recipient` 一致:`enabled`、`present`、不是自己;共用帳號列出(它可以收)。
+    🔴 名冊的值**剔除**不可見字元後才回傳(那是平台的資料,不能拒收;`strip_invisible`)。
+    """
+    if not query:
+        return [], False
+    pattern = f"%{_like_escape(query.lower())}%"
+    rows = session.scalars(
+        select(DirectoryPerson)
+        .where(DirectoryPerson.enabled.is_(True), DirectoryPerson.present.is_(True),
+               DirectoryPerson.sub != sender_sub)
+        .where(func.lower(DirectoryPerson.username).like(pattern, escape="\\")
+               | func.lower(func.coalesce(DirectoryPerson.name_zh, "")).like(pattern, escape="\\")
+               | func.lower(func.coalesce(DirectoryPerson.name, "")).like(pattern, escape="\\"))
+        .order_by(DirectoryPerson.username, DirectoryPerson.sub)
+        .limit(FIND_LIMIT + 1)).all()
+    people = [{
+        "sub": p.sub,
+        "username": strip_invisible(p.username),
+        "name_zh": strip_invisible(p.name_zh),
+        "name": strip_invisible(p.name),
+        "org": strip_invisible(p.org_label),
+    } for p in rows[:FIND_LIMIT]]
+    return people, len(rows) > FIND_LIMIT

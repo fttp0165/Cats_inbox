@@ -44,6 +44,10 @@
         {% if can_read %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'inbox' }}" href="{{ base_path }}/">{{ icons.icon("inbox", 16) }}收件匣</a></li>
         {% endif %}
+        {# T16b:「寫信」= 找人 → 寫第一則;只有 `send_message` 才顯示(reader 點了會 403) #}
+        {% if can_send %}
+          <li><a class="app-nav-link{{ ' is-active' if nav_active == 'compose' }}" href="{{ base_path }}/t/new">{{ icons.icon("edit", 16) }}寫信</a></li>
+        {% endif %}
         {% if can_publish %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'publish' }}" href="{{ base_path }}/announcements/new">{{ icons.icon("bell", 16) }}發布公告</a></li>
         {% endif %}

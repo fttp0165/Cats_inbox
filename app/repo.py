@@ -118,6 +118,7 @@ def ensure_user_on_login(
     display_name: str | None,
     bootstrap_admin_subs: str,
     auto_grant_reader: bool,
+    auto_grant_sender: bool = False,
 ) -> AppUser:
     """首登建號 / 每次登入的身分維護。
 
@@ -126,6 +127,8 @@ def ensure_user_on_login(
       display_name         — 同一個 token 的 `name` claim(可為 None)
       bootstrap_admin_subs — 逗號分隔的 sub 清單(env)
       auto_grant_reader    — DEC-16 的全域開關;False 即回到全 deny(條件 C4)
+      auto_grant_sender    — T16b「預設全員可寄」的全域開關(契約 §6 ③);預設 False,
+                             只有登入路徑依設定傳 True —— 其他呼叫端不會意外替人開通寄信
     回傳: AppUser
     副作用: 可能 INSERT `app_user`、INSERT `user_role`、UPDATE 快取與登入時間
 
@@ -154,6 +157,13 @@ def ensure_user_on_login(
     # ── 自動授 reader(僅此一個角色;其餘一律 deny-by-default)──
     if auto_grant_reader:
         grant_role(session, sub, ROLE_READER, granted_by="auto")
+
+    # ── T16b:自動授 sender(條件在 `app/direct.py::qualifies_for_auto_sender`,與名冊寫入共用)──
+    # 🔴 `grant_role` 有列就不動 → 後台停用過的 sender **不會**被這裡補回(五條件 (2))。
+    if auto_grant_sender:
+        from app.direct import grant_auto_sender_if_qualified
+
+        grant_auto_sender_if_qualified(session, sub)
 
     # ── bootstrap 管理員清單 ──
     wanted = {s.strip() for s in bootstrap_admin_subs.split(",") if s.strip()}
