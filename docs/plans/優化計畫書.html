@@ -37,14 +37,14 @@ figure.svg svg { max-width:100%; height:auto; }
 </head>
 <body>
 <h1>cats-inbox 優化計畫書(使用者體驗 × 資訊安全)</h1>
-<p><strong>建立日期:</strong> 2026-12-02 19:05<br><strong>最後更新:</strong> 2026-12-02 19:05<br><strong>版本:</strong> v1.0<br><strong>對應任務:</strong> D08(Benny 2026-11-26「檢查專案寫優化計劃書,考量使用者體驗與資訊安全」)<br><strong>性質:</strong> 🔴 <strong>提案,不是任務</strong>(憲法第二條3)。Benny 核可哪幾項,那幾項才轉成 Tnn 進任務表。</p>
+<p><strong>建立日期:</strong> 2026-12-02 19:05<br><strong>最後更新:</strong> 2026-12-03 08:57<br><strong>版本:</strong> v1.1<br><strong>對應任務:</strong> D08(Benny 2026-11-26「檢查專案寫優化計劃書,考量使用者體驗與資訊安全」)<br><strong>性質:</strong> ✅ <strong>已核可(2026-12-03 Benny「照建議」)</strong>。批次 1 已轉為任務表 <strong>T18–T25</strong>(O1);批次 2–4 屆時依 §3 的觸發條件轉任務。</p>
 <blockquote><p><strong>這份文件回答三個問題:</strong> 現在有哪些問題、先修哪個、為什麼。<br>每一項都附<strong>證據位置</strong>、<strong>驗證結果</strong>、<strong>估時</strong>、<strong>對資料的影響</strong>與<strong>正式站現在有沒有</strong>。<br>逐條發現的原文(151 條)在 〈附錄 A〉,本文只寫歸併後的 22 個項目與階段二設計需求。</p></blockquote>
 <hr>
 <h2>0. 一頁看完</h2>
 <p><strong>體檢規模:</strong> 14 個面向(10 個主面向 + 完整性審查補的 4 個),<strong>151 條發現</strong>,<br>每一條都由另一個代理人獨立反向驗證:<strong>86 條成立、64 條部分成立、1 條已在追蹤、0 條被推翻</strong>。<br>驗證後的嚴重度:<strong>高 4 · 中 43 · 低 97 · 資訊 7</strong>(4 條高嚴重度是<strong>同一個問題</strong>被 4 個面向各自找到)。</p>
 <p><strong>最該先做的五件事</strong>(全部是正式站 <code>0.1.4</code> 現在就有的問題):</p>
 <div class="tablewrap"><table><thead><tr><th>#</th><th>項目</th><th>一句話</th><th>估時</th></tr></thead><tbody><tr><td>1</td><td><strong>U1</strong></td><td>登入成功後停在一頁 JSON(<code>/inbox/me</code>),不是收件匣 —— <strong>每個人、每次登入</strong></td><td>2 h</td></tr><tr><td>2</td><td><strong>S2</strong></td><td>資料庫例外會把<strong>公告與訊息原文</strong>印進容器 log(違反 A.3「主旨與內容不進 log」);uvicorn access log 記下 OIDC 授權碼</td><td>4 h</td></tr><tr><td>3</td><td><strong>S3</strong></td><td>資料庫<strong>沒有排程備份、從未演練還原</strong>,而下一版要跑第一支線上 migration <code>0003</code></td><td>4 h</td></tr><tr><td>4</td><td><strong>U3</strong></td><td>管理員按一下就能停用<strong>自己的</strong> admin,bootstrap 清單救不回來 → 後台永久鎖死</td><td>3 h</td></tr><tr><td>5</td><td><strong>S1</strong></td><td>紅線測試<strong>有一半沒牙齒</strong>:106 個單點突變有 46 個存活(含 cookie 的 HttpOnly/Secure、nonce 比對)</td><td>先做 4 h</td></tr></tbody></table></div>
-<p><strong>要 Benny 決定的三件事</strong>(格式:採建議值,不同意的寫編號;不回覆 = 照建議):</p>
+<p><strong>要 Benny 決定的三件事</strong> —— ✅ <strong>2026-12-03 Benny 核可「照建議」</strong>(三項全照建議值):</p>
 <ol><li><strong>批次 1(§3)核可</strong> → 轉成任務,在下一版(<code>0.1.5</code>)之前做完。建議:照做。</li><li><strong>下一版 = <code>0.1.5</code></strong>(含 T08d、T08e、T14a 推送 API〔無來源登記前不可達〕、migration <code>0003</code>)。&lt;br&gt;建議:S3 備份先完成才跑 <code>0003</code>;S8 推送加固延到 T14b 接第一個來源之前(§3 批次 2)。</li><li><strong>階段二「預設全員可寄」的五條條件</strong>(§5.2)。建議:照草案,核可後回寫 portal 契約 §6。</li></ol>
 <hr>
 <h2>1. 體檢方法與範圍</h2>
@@ -204,7 +204,7 @@ figure.svg svg { max-width:100%; height:auto; }
 <p>portal 側另需:§11.8 登記 cats-inbox <code>directory:read</code>、<code>client-cats-inbox.sh --directory</code>(optional scope + aud mapper + client role <code>directory-sync</code>)、指派 <code>directory-sync</code> 給本服務管理員 —— 不計入上表。</p>
 <hr>
 <h2>6. 核可之後怎麼轉任務</h2>
-<ol><li>Benny 回覆「照建議」或逐項改。</li><li>我把核可的項目寫進 <code>docs/任務表.md</code>(新 Tnn 列,批次 1 先),各自依第二條2 先寫 dev-log 計畫段、依第三條先寫紅測試。</li><li>批次 1 做完 → 發 <code>0.1.5</code>(第八條四段 Release;S3 備份先完成)。</li><li>本文隨進度升版:每完成一項在 §2 標 ✅ 與 commit。</li></ol>
+<ol><li>✅ Benny 2026-12-03 回覆「照建議」。</li><li>✅ 批次 1 已寫進 <code>docs/任務表.md</code>:U1→T18、U2→T19、U3→T20、S2→T21、S3→T22、S10→T23、S9a→T24、S1a→T25;各自依第二條2 先寫 dev-log 計畫段、依第三條先寫紅測試。</li><li>批次 1 做完 → 發 <code>0.1.5</code>(第八條四段 Release;S3 備份先完成)。</li><li>本文隨進度升版:每完成一項在 §2 標 ✅ 與 commit。</li></ol>
 <hr>
 <h2>附錄 A:151 條發現對照表</h2>
 <p>欄位:發現代號 · 驗證後嚴重度 · 驗證結果 · 歸入項目 · 標題(原文,未改寫)。<br>驗證結果:<strong>成立</strong> = confirmed;<strong>部分</strong> = partially_confirmed(部分說法被驗證者更正,更正內容見稽核原始資料);<strong>已知</strong> = already_known。</p>
@@ -214,6 +214,6 @@ figure.svg svg { max-width:100%; height:auto; }
 <ul><li>稽核與驗證以多代理人流程執行(29 個代理人:14 個面向稽核、14 個逐面向反向驗證、1 個完整性審查),原始輸出(含每條的證據、影響、建議、驗證者更正)保存在開發環境的工作目錄,<strong>不進版控</strong>(含探針路徑與大量中間輸出)。本文的每一條引用都可由附錄 A 的代號對回原始資料。</li><li>稽核期間對 repo <strong>零寫入</strong>(各面向結束時 <code>git status --short</code> 為空);探針在 SQLite fixture 與一次性 PostgreSQL 16 上跑;KCR 在本機起 Keycloak 26.3.0(只聽 127.0.0.1)。</li></ul>
 <hr>
 <h2>版本歷史</h2>
-<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.0</td><td>2026-12-02</td><td>Benny</td><td>初版(D08):14 面向 151 條發現歸併為 22 個項目 + 階段二設計需求;四個批次的路線圖;三項待核可決定</td></tr></tbody></table></div>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.1</td><td>2026-12-03</td><td>Benny</td><td><strong>核可</strong>(Benny「照建議」):§0 三項決定照建議值;批次 1 轉為 T18–T25;S3 備份路徑 <code>/opt/cats-inbox/backups/</code>、保留 14 份;「預設全員可寄」五條件回寫 portal 契約 §6</td></tr><tr><td>v1.0</td><td>2026-12-02</td><td>Benny</td><td>初版(D08):14 面向 151 條發現歸併為 22 個項目 + 階段二設計需求;四個批次的路線圖;三項待核可決定</td></tr></tbody></table></div>
 </body>
 </html>
