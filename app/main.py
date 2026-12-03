@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import __version__
 from app import clock as clock_module
 from app.config import get_settings
-from app.oidc import OidcClient, OidcError
+from app.oidc import OidcClient, OidcError, log_event
 
 
 def create_app(*, transport=None, clock=None) -> FastAPI:
@@ -120,6 +120,30 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     app.include_router(router)
 
     # ── 安全標頭 + 逐請求 CSP nonce(T10,契約 §4.10「嚴格 CSP」)──────
+    @app.middleware("http")
+    async def _access_log(request, call_next):
+        """本服務自己的存取紀錄:每個請求一行 JSON(T21)。
+
+        副作用: 每個請求印一行 `{"event": "http_request", ...}` 到 stdout
+
+        🔴 **只記路徑,不記查詢字串。** callback 的 `code` / `state` / `session_state`、
+           front-channel 的 `sid` 都在查詢字串裡 —— uvicorn 內建的 access log 會把整條 URL 記下來
+           (而且不是 JSON),所以映像以 `--no-access-log` 關掉它,改由這裡記(SDP-02、SIS-08)。
+        ⚠ `/inbox/health` 的 2xx 不記:Docker 健康檢查每 30 秒一次,一天 2,880 行會蓋掉真正的事件。
+           失敗的健康檢查照記 —— 那正是要看的。
+        ⚠ 不記 client IP:經 gateway 轉發,而它對除錯沒有幫助、又是一個人員相關的值。
+        """
+        import time
+
+        start = time.perf_counter()
+        response = await call_next(request)
+        path = request.url.path
+        if not (path == f"{settings.base_path}/health" and response.status_code < 400):
+            log_event("http_request", method=request.method, path=path,
+                      status=response.status_code,
+                      ms=round((time.perf_counter() - start) * 1000, 1))
+        return response
+
     @app.middleware("http")
     async def _security_headers(request, call_next):
         """對**每一個**回應加上安全標頭,並發一個**這一次專用**的 CSP nonce。

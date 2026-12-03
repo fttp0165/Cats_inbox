@@ -31,6 +31,10 @@ def init_engine(url: str, **kwargs):
     可重複呼叫是刻意的:測試要在同一個行程裡換到別的資料庫。
     """
     global _engine, _Session
+    # T21:例外訊息不帶參數值。預設 SQLAlchemy 會在例外字串附 `[parameters: (...)]`,
+    #   而 Starlette 回 500 之後會重新拋出讓伺服器記錄 —— 公告與訊息的原文就進了容器 log
+    #   (違反 A.3「主旨與內容不進 log」;SAZ-02、SDP-01)。setdefault:測試要看參數時仍可明確傳 False。
+    kwargs.setdefault("hide_parameters", True)
     _engine = create_engine(url, future=True, **kwargs)
     _Session = sessionmaker(bind=_engine, expire_on_commit=False, future=True)
     return _engine

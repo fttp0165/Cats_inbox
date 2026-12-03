@@ -22,6 +22,7 @@ import hashlib
 import json
 import secrets
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 import jwt
@@ -566,4 +567,7 @@ def log_event(event: str, **fields: Any) -> None:
     🔴 本服務紅線:訊息主旨與內容不進 log;這裡也不得放 token 全文、
        不得放使用者姓名或 email。`sub` 是允許的(它就是本地身分鍵)。
     """
-    print(json.dumps({"event": event, **fields}, ensure_ascii=False), flush=True)
+    # T21:每行帶 UTC 時間戳 —— 不依賴 Docker 幫忙加(換到別的收集器就沒了),
+    #   跨系統對時時也不必猜時區(portal 憲法第四條7:gateway / Keycloak 的 log 是 UTC)。
+    ts = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    print(json.dumps({"ts": ts, "event": event, **fields}, ensure_ascii=False), flush=True)

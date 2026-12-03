@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import re
+
 from datetime import datetime, timezone
 
 from app.oidc import OidcError
@@ -66,6 +68,10 @@ class IdempotencyKeyReused(OidcError):
         )
 
 
+# T21:C0 控制字元(保留 \t \n \r)與 DEL。見 `require_text`。
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
 def require_text(value: str | None, *, field: str, max_length: int) -> str:
     """必填文字欄位:去頭尾空白後不得為空,且不得超長。
 
@@ -79,6 +85,12 @@ def require_text(value: str | None, *, field: str, max_length: int) -> str:
     text = (value or "").strip()
     if not text:
         raise BadRequest("empty_field", f"{field} 不得為空")
+    if _CONTROL_CHARS.search(text):
+        # T21:NUL 與其他 C0 控制字元一律拒收。🔴 NUL 在 PostgreSQL 的文字欄存不進去 →
+        #   INSERT 拋例外 → 例外訊息(連同參數)進容器 log —— 一個字元就能讓原文進 log(SAZ-02)。
+        #   其餘控制字元(BEL、ESC 色碼…)在終端機看 log 或匯出時會造成顯示混亂,同樣沒有正當用途。
+        #   ⚠ 保留 \t \n \r:多行內文的正常輸入。
+        raise BadRequest("invalid_characters", f"{field} 含不允許的控制字元")
     if len(text) > max_length:
         raise BadRequest("field_too_long", f"{field} 超過 {max_length} 字")
     return text
