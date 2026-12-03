@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import urllib.parse
+from pathlib import Path
 
 import pytest
 
@@ -78,9 +79,34 @@ def _pg_env(tmp_path) -> tuple[dict, str]:
            "PGUSER_NAME": user, "BACKUP_DIR": str(tmp_path / "backups"), "DEPLOY_DIR": str(tmp_path)}
     if u.password:
         env["PGPASSWORD"] = u.password
+    _use_client_matching_server(env, user)
     subprocess.run(["dropdb", "-U", user, "--if-exists", db], env=env, check=True, capture_output=True)
     subprocess.run(["createdb", "-U", user, db], env=env, check=True, capture_output=True)
     return env, db
+
+
+def _major(text: str) -> int:
+    m = re.search(r"(\d+)", text)
+    return int(m.group(1)) if m else 0
+
+
+def _use_client_matching_server(env: dict, user: str) -> None:
+    """讓 pg_dump / pg_restore 的主版本**等於** server 的主版本;做不到就 skip。
+
+    🔴 2026-12-03 CI 實測:runner 的 pg_dump 是 17,資料庫是 15 —— pg_dump 17 會在備份檔裡寫
+       `SET transaction_timeout`,PG 15 不認得,`pg_restore` 失敗。正式機不會遇到:腳本在 docker 模式下
+       是在 `cats-inbox-pg` 容器**裡面**跑 pg_dump / pg_restore,用戶端與 server 同一版。
+       測試照同一個條件跑(用戶端 = server 版本),而不是放寬腳本(例如拿掉 `--exit-on-error`)去遷就測試環境。
+    """
+    out = subprocess.run(["psql", "-U", user, "-d", "postgres", "-tA", "-c", "show server_version_num"],
+                         env=env, capture_output=True, text=True, check=True).stdout.strip()
+    server = int(out) // 10000
+    cand = Path(f"/usr/lib/postgresql/{server}/bin")
+    if (cand / "pg_dump").exists():
+        env["PATH"] = f"{cand}:{env.get('PATH', '')}"
+    client = _major(subprocess.run(["pg_dump", "--version"], env=env, capture_output=True, text=True).stdout)
+    if client != server:
+        pytest.skip(f"pg 用戶端主版本 {client} ≠ server {server},且找不到 /usr/lib/postgresql/{server}/bin(正式機在容器內同版,不受影響)")
 
 
 def _psql(env, sql):
