@@ -332,8 +332,12 @@ def pg_engine():
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
+                    "message_query_audit",                       # T16f(`0005`)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
+        # T16f:稽核表的觸發器函式不隨 DROP TABLE 消失;留著的話下一支的 upgrade 仍會成功
+        #   (migration 用 CREATE OR REPLACE),但「downgrade 後函式不在」那支會被上一支的殘留弄紅。
+        conn.execute(text("DROP FUNCTION IF EXISTS message_query_audit_append_only() CASCADE"))
     yield engine
     engine.dispose()
 
@@ -380,8 +384,12 @@ def models_engine():
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
+                    "message_query_audit",                       # T16f(`0005`)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
+        # T16f:稽核表的觸發器函式不隨 DROP TABLE 消失;留著的話下一支的 upgrade 仍會成功
+        #   (migration 用 CREATE OR REPLACE),但「downgrade 後函式不在」那支會被上一支的殘留弄紅。
+        conn.execute(text("DROP FUNCTION IF EXISTS message_query_audit_append_only() CASCADE"))
     yield engine
     engine.dispose()
 

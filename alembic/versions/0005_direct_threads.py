@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""0005:人對人對話串 —— `thread`、`thread_participant`,`message.thread_id` 外鍵 + 形狀約束 + 兩個索引(T16a)。
+"""0005:人對人對話串 —— `thread`、`thread_participant`,`message.thread_id` 外鍵 + 形狀約束 + 兩個索引(T16a);
+管理員訊息查詢的稽核表 `message_query_audit` + 只能新增的觸發器(T16f)。
 
 Revision ID: 0005
 Revises: 0004
 建立日期: 2026-12-03(T16a;M6 計畫書 v1.1 §3.1)
 
-對現有資料的影響:🟡 **加兩張表 + `message` 加外鍵、CHECK、兩個索引**;不 UPDATE、不刪任何既有列。
+對現有資料的影響:🟡 **加三張表 + `message` 加外鍵、CHECK、兩個索引 + 一個函式、兩個觸發器**;不 UPDATE、不刪任何既有列。
   既有 `message` 全是 `system`、`thread_id` 全空 → 新約束對既有列成立。
   🔴 upgrade 第一步先**數**違反新約束的列;不是 0 就**中止**(拋例外、不建任何東西、版本停在 0004)。
      不中止的話,PostgreSQL 加 CHECK / 外鍵會在半途失敗;或有人為了讓它過而「先把那幾列改掉」——
@@ -13,7 +14,9 @@ Revises: 0004
 
 🔴 `downgrade()` 只拆本 revision 加的東西 —— **不刪任何訊息**(含人對人訊息:它們留在 `message`,
    `thread_id` 指向一張已不存在的表;`0.1.7` 起的映像會照 T28 顯示成「私訊」)。
-⚠ T16f 的 `message_query_audit` 也會加在**本支**(`0.2.0` 發版前 `0005` 沒有上過任何環境,可以改)。
+⚠ T16f 的 `message_query_audit` 加在**本支**(`0.2.0` 發版前 `0005` 沒有上過任何環境,可以改;T16f 已併入)。
+🔴 **上線後不得以 downgrade 回滾**:降到 `0004` 會連稽核表一起拆掉 = 刪掉稽核紀錄(憲法 A.3 例外條件 ①)。
+   要停用訊息查詢,revert 路由、保留表(T16f dev-log〈回滾方式〉)。
 """
 
 import sqlalchemy as sa
@@ -78,9 +81,46 @@ def upgrade() -> None:
     op.create_index("ix_message_thread_created", "message", ["thread_id", "created_at"])
     op.create_index("ix_message_sender_created", "message", ["sender_sub", "created_at"])
 
+    # ── T16f:管理員訊息查詢的稽核表(憲法 v1.12 A.3 唯一例外,條件 ①「只能新增」)──
+    op.create_table(
+        "message_query_audit",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("actor_sub", sa.String(length=64), nullable=False),
+        sa.Column("queried_at", sa.DateTime(timezone=True), nullable=False,
+                  server_default=sa.func.now()),
+        sa.Column("reason", sa.String(length=200), nullable=False),
+        sa.Column("criteria", sa.JSON(), nullable=False),
+        sa.Column("result_count", sa.Integer(), nullable=False),
+        sa.Column("message_ids", sa.JSON(), nullable=False),
+    )
+    op.create_index("ix_message_query_audit_queried", "message_query_audit", ["queried_at"])
+    # 🔴 資料庫那一層的「只能新增」:程式碼沒有改 / 刪的路徑(源碼守門),這裡再擋手動 SQL 與日後的新程式。
+    #    TRUNCATE 是另一種語句、不觸發 DELETE 的列觸發器,所以要第二個(語句級)觸發器。
+    #    ⚠ 擋不住的:DB 超級使用者 `DROP TABLE` / 停用觸發器 —— 那是維運權限,不是應用程式路徑;
+    #      對策是備份(T22)與「上線後不得 downgrade」(檔頭)。
+    op.execute(
+        "CREATE OR REPLACE FUNCTION message_query_audit_append_only() RETURNS trigger "
+        "LANGUAGE plpgsql AS $$ BEGIN "
+        "RAISE EXCEPTION 'message_query_audit 只能新增(% 被拒)', TG_OP; "
+        "END $$"
+    )
+    op.execute(
+        "CREATE TRIGGER trg_message_query_audit_no_change BEFORE UPDATE OR DELETE ON message_query_audit "
+        "FOR EACH ROW EXECUTE FUNCTION message_query_audit_append_only()"
+    )
+    op.execute(
+        "CREATE TRIGGER trg_message_query_audit_no_truncate BEFORE TRUNCATE ON message_query_audit "
+        "FOR EACH STATEMENT EXECUTE FUNCTION message_query_audit_append_only()"
+    )
+
 
 def downgrade() -> None:
-    """只拆本 revision 加的東西。🔴 不刪任何訊息,不動 `0001`–`0004` 的表與欄位。"""
+    """只拆本 revision 加的東西。🔴 不刪任何訊息,不動 `0001`–`0004` 的表與欄位。
+
+    🔴 會拆掉 `message_query_audit`(連同稽核紀錄)—— **上線後不得執行**,見檔頭。
+    """
+    op.drop_table("message_query_audit")          # 觸發器隨表消失
+    op.execute("DROP FUNCTION IF EXISTS message_query_audit_append_only()")
     op.drop_index("ix_message_sender_created", table_name="message")
     op.drop_index("ix_message_thread_created", table_name="message")
     op.drop_constraint("ck_message_direct_shape", "message", type_="check")

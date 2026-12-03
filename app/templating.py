@@ -20,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from app import __version__
 
 from app.authz import (
+    CAP_AUDIT_MESSAGES,
     CAP_MANAGE_ROLES,
     CAP_MANAGE_SOURCES,
     CAP_PUBLISH_ANNOUNCEMENT,
@@ -171,5 +172,7 @@ def nav_context(roles, *, active: str) -> dict:
         #    ⚠ 目前 `admin` 同時具備 manage_roles 與 manage_sources,兩個旗標恆等;
         #      分開算是為了哪天兩個能力拆給不同角色時,入口不會跟錯旗標。
         "can_manage_sources": has_capability(roles, CAP_MANAGE_SOURCES),
+        # T16f:「訊息查詢」入口(角色後台右上)。只有 `audit_messages`(= admin)才顯示
+        "can_audit_messages": has_capability(roles, CAP_AUDIT_MESSAGES),
         "nav_active": active,
     }

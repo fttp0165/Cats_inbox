@@ -90,7 +90,8 @@ def test_capability_table_is_exactly_this():
         "reader": {"read_own"},
         "sender": {"send_message"},
         "announcer": {"publish_announcement"},
-        "admin": {"manage_roles", "manage_sources"},
+        # T16f:憲法 v1.12 A.3 唯一例外 —— 只掛 admin
+        "admin": {"manage_roles", "manage_sources", "audit_messages"},
     }
 
 
@@ -138,6 +139,8 @@ _ALLOWED_LOG_FIELDS = {
     "thread_id",
     # T16b:名冊寫入時補授 sender 的**人數**
     "granted",
+    # T16f:訊息查詢的**筆數**。🔴 條件、事由、關鍵字、查到的內容一律不得進 log(A.3 例外條件 ②)
+    "result_count",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {

@@ -42,6 +42,9 @@ CAP_MANAGE_ROLES = "manage_roles"
 # T14a:來源登記表(登記 / 停用推送來源)。只給 admin。
 # 🔴 它決定「誰能以平台的名義發通知給任何人」—— 權力比派角色小不到哪裡去。
 CAP_MANAGE_SOURCES = "manage_sources"
+# T16f:管理員訊息查詢(憲法 v1.12 A.3 **唯一例外**)—— 可讀任何人的訊息,含私訊內文。
+# 🔴 只給 admin(例外條件 ④:其他角色不得援引)。每一次使用都寫進只能新增的稽核表(條件 ①)。
+CAP_AUDIT_MESSAGES = "audit_messages"
 
 # 🔴 這張表就是「範圍」本身。加一項之前先問:**它是否仍限於自我範圍讀取?**
 #    `reader` 那一列若多出任何一個能力,DEC-16 的核可基礎就不成立了。
@@ -52,7 +55,9 @@ ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
     # ⚠ admin **刻意不含** CAP_READ_OWN:管身分與讀信是兩件事。
     #   管理員也需要讀自己的信時,他身上另外有 reader(首登就有)。
     #   把兩者綁在一起會讓「單獨停用 reader」對管理員失效(C2)。
-    ROLE_ADMIN: frozenset({CAP_MANAGE_ROLES, CAP_MANAGE_SOURCES}),
+    #   T16f:`audit_messages` 也只掛在這裡 —— 它**不是** read_own 的放大版,
+    #   而是一條每次都留稽核的另一條路(`app/message_audit.py`)。
+    ROLE_ADMIN: frozenset({CAP_MANAGE_ROLES, CAP_MANAGE_SOURCES, CAP_AUDIT_MESSAGES}),
 }
 
 

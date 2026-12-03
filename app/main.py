@@ -91,6 +91,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         from app.routes_business import build_business_router
         from app.routes_inbox import build_inbox_router
         from app.routes_direct import build_direct_router
+        from app.routes_audit import build_audit_router
         from app.routes_push import build_push_router
         from app.session import SessionStore
 
@@ -113,6 +114,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         router.include_router(build_publish_page_router(settings=settings))
         router.include_router(build_business_router())
         router.include_router(build_admin_router(settings=settings))
+        # T16f:管理員訊息查詢(憲法 v1.12 A.3 唯一例外)
+        router.include_router(build_audit_router(settings=settings))
         # T14a:推送 API(S2S)。🔴 它**只認服務憑證**,不讀 session cookie;
         #    沒有任何啟用中的來源時等於全拒(deny-by-default)。
         router.include_router(build_push_router(settings=settings))
@@ -255,6 +258,14 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "recipient_not_available": ("沒辦法寄給這個人", "對方目前無法接收站內信。請回到原本的頁面確認收件人。"),
         "rate_limited": ("寄送太頻繁", "每人每小時最多開 10 個新對話、寄 60 則訊息。請過一段時間再寄。"),
         "invalid_characters": ("內容含不允許的字元", "內容裡有看不見的控制字元(常見於從別處複製貼上的文字)。請重新輸入後再送出。"),
+        # ── T16f:管理員訊息查詢。🔴 一律寫明「沒有執行查詢、沒有留下紀錄」—— 管理員要知道這次不算數 ──
+        "reason_required": ("請填寫查詢事由", "事由必填,至少 10 字(例:依哪一張調查單、為了什麼查)。這次沒有執行查詢,也沒有留下紀錄。"),
+        "reason_too_long": ("事由太長", "事由最多 200 字。這次沒有執行查詢,也沒有留下紀錄。"),
+        "criteria_required": ("請至少填一個條件", "寄件人、收件人、關鍵字至少填一項;不提供「某段期間全部列出」。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_required": ("請填寫期間", "起、迄兩個日期都要填。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_invalid": ("期間不正確", "日期格式應為 YYYY-MM-DD,且迄日不能早於起日。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_too_long": ("期間太長", "期間最長 93 天(含頭含尾)。請分段查詢。這次沒有執行查詢,也沒有留下紀錄。"),
+        "unknown_person": ("查無此帳號", "平台名冊沒有這個帳號。已離開名冊的人請改填他的識別碼(sub)。這次沒有執行查詢,也沒有留下紀錄。"),
     }
     # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
     _STATUS_FALLBACK = {400: "bad_request", 401: "not_authenticated", 404: "not_found",

@@ -628,3 +628,59 @@ def test_0005_aborts_without_changes_when_existing_rows_break_the_new_rules(alem
         assert conn.execute(text("SELECT count(*) FROM message")).scalar_one() == 1
     tables = set(_insp(pg_engine).get_table_names())
     assert not (set(T16A_TABLES) & tables), f"🔴 中止了卻留下新表:{sorted(set(T16A_TABLES) & tables)}"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 10. T16f:`message_query_audit`(併入 `0005`)—— 只能新增
+# ═══════════════════════════════════════════════════════════════════
+_INSERT_AUDIT = (
+    "INSERT INTO message_query_audit (actor_sub, queried_at, reason, criteria, result_count, message_ids) "
+    "VALUES ('a', now(), '依法遵調查單查閱', '{}', 0, '[]')"
+)
+
+
+def test_message_query_audit_exists_with_expected_columns(alembic_cfg, pg_engine):
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    cols = {c["name"]: c for c in _insp(pg_engine).get_columns("message_query_audit")}
+    assert set(cols) == {"id", "actor_sub", "queried_at", "reason", "criteria", "result_count", "message_ids"}
+    assert all(not c["nullable"] for c in cols.values()), "稽核列的每一欄都必填"
+
+
+@pytest.mark.parametrize("stmt", [
+    "UPDATE message_query_audit SET reason = '改掉事由'",
+    "DELETE FROM message_query_audit",
+    "TRUNCATE message_query_audit",
+])
+def test_message_query_audit_rejects_update_delete_truncate(alembic_cfg, pg_engine, stmt):
+    """🔴 憲法 A.3 例外條件 ①:稽核表只能新增。程式碼沒有這條路徑(源碼守門),資料庫再擋一次。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        conn.execute(text(_INSERT_AUDIT))
+    with pytest.raises(Exception, match="只能新增"):
+        with pg_engine.begin() as conn:
+            conn.execute(text(stmt))
+    with pg_engine.connect() as conn:
+        row = conn.execute(text("SELECT count(*), min(reason) FROM message_query_audit")).one()
+    assert tuple(row) == (1, "依法遵調查單查閱"), "🔴 稽核列被改或被刪"
+
+
+def test_message_query_audit_goes_away_with_0005_downgrade(alembic_cfg, pg_engine):
+    """`downgrade 0004` 拆掉表、觸發器與函式(上線後**不得**這樣回滾:會刪掉稽核紀錄,見 T16f dev-log)。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    command.downgrade(alembic_cfg, "0004")
+    assert "message_query_audit" not in _insp(pg_engine).get_table_names()
+    with pg_engine.connect() as conn:
+        n = conn.execute(text(
+            "SELECT count(*) FROM pg_proc WHERE proname = 'message_query_audit_append_only'")).scalar_one()
+    assert n == 0, "downgrade 後函式還在"
+    command.upgrade(alembic_cfg, "head")                     # 再上一次不撞「已存在」
+    with pg_engine.begin() as conn:
+        conn.execute(text(_INSERT_AUDIT))

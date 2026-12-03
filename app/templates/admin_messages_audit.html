@@ -1,0 +1,66 @@
+{# 訊息查詢紀錄(T16f;憲法 v1.12 A.3 例外條件 ①)。需 `audit_messages`(只有 admin)。
+
+   🔴 **所有 admin 都看得到彼此的查詢**(互相監督;計畫書 §3.7)。
+   🔴 **不顯示任何訊息內容**,也不列 message_ids 本身(只顯示筆數)—— 這一頁是「誰查了什麼」,不是第二個查詢入口。
+   🔴 事由、條件是管理員輸入的字:預設跳脫輸出,不得加 `|safe`。
+   ⚠ 本頁唯讀:沒有任何表單(稽核紀錄不能修改或刪除)。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}查詢紀錄{% endblock %}
+{% block main_class %}page-wide{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">查詢紀錄</h1>
+      <p class="page-sub">
+        <span>所有管理員的訊息查詢(新到舊)</span>
+        {% if more %}<span class="pill pill-amber">只列最新 {{ list_limit }} 筆</span>{% endif %}
+      </p>
+    </div>
+    <div class="head-actions">
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages">訊息查詢</a>
+    </div>
+  </header>
+
+  <div class="note note-quiet mb-3">
+    {{ icons.icon("info", 16) }}
+    <span>每一次查詢都記在這裡,<strong>不能修改或刪除</strong>。本頁不顯示訊息內容,只顯示事由、條件與筆數。</span>
+  </div>
+
+  {% if rows %}
+  <div class="table-card">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead>
+          <tr><th>時間</th><th>查詢者</th><th>事由</th><th>條件</th><th>筆數</th></tr>
+        </thead>
+        <tbody>
+        {% for r in rows %}
+          <tr>
+            <td class="text-nowrap">{{ r.queried_at|taipei }}</td>
+            <td class="text-nowrap">
+              {% if r.actor %}{{ r.actor.username }}{% if r.actor.name_zh %} · {{ r.actor.name_zh }}{% endif %}<br>{% endif %}
+              <code class="sub-code">{{ r.actor_sub }}</code>
+            </td>
+            <td class="audit-reason">{{ r.reason }}</td>
+            <td class="audit-criteria">
+              {% set c = r.criteria %}
+              {% if c.sender %}<div>寄件人:{{ c.sender }}</div>{% endif %}
+              {% if c.recipient %}<div>收件人:{{ c.recipient }}</div>{% endif %}
+              {% if c.keyword %}<div>關鍵字:{{ c.keyword }}</div>{% endif %}
+              <div>類別:{{ categories.get(c.category, c.category) }}</div>
+              <div>期間:{{ c.date_from }} ~ {{ c.date_to }}</div>
+            </td>
+            <td class="text-nowrap">{{ r.result_count }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+    <p class="empty-hint">還沒有任何查詢。</p>
+  {% endif %}
+
+{% endblock %}

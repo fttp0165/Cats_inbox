@@ -333,6 +333,43 @@ class AnnouncementRead(Base):
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# T16f:管理員訊息查詢的稽核表(憲法 v1.12 A.3 唯一例外,條件 ①)
+#
+# 🔴 **只能新增。** 程式碼裡沒有任何 UPDATE / DELETE 這張表的路徑
+#    (`tests/test_message_audit.py::test_no_code_path_updates_or_deletes_the_audit_table`
+#    以 AST 掃 `app/`);PostgreSQL 上另有觸發器擋 UPDATE / DELETE / TRUNCATE(`0005`)。
+#    ⚠ SQLite(單元測試)沒有那個觸發器 —— 資料庫那一層只在 `tests/test_schema.py` 的真 PG 上驗。
+# 🔴 沒有保留期、沒有清除工具(計畫書 §3.7)。
+# ═══════════════════════════════════════════════════════════════════════
+AUDIT_REASON_MAX = 200
+
+
+class MessageQueryAudit(Base):
+    """一次訊息查詢:誰、何時、為什麼、查什麼、看到哪幾則。
+
+    `criteria`:表單原樣 + 換算後的 `sub`(JSON 物件)。
+    `message_ids`:**畫面上出現的每一則**的 id,依畫面順序(JSON 陣列)。
+    🔴 這兩欄與 `reason` 都是**個資等級**的內容(條件可能是人名、事由可能寫案情):
+       只存在這張表與稽核檢視頁,**不進 log**(A.3 例外條件 ②)。
+    """
+
+    __tablename__ = "message_query_audit"
+    __table_args__ = (
+        Index("ix_message_query_audit_queried", "queried_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    queried_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    reason: Mapped[str] = mapped_column(String(AUDIT_REASON_MAX), nullable=False)
+    criteria: Mapped[dict] = mapped_column(JSON, nullable=False)
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # T14a:推送 API 的兩張表(S2S 路徑專用)
 #
 # 🔴 **為什麼是兩張新表,而不是在 `message` 上加欄位:**

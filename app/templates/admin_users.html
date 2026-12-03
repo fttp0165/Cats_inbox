@@ -51,6 +51,10 @@
       {% if can_manage_sources %}
       <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/sources">推送來源登記</a>
       {% endif %}
+      {# T16f:訊息查詢(憲法 A.3 唯一例外;每次查詢都留稽核)。有 audit_messages 才顯示 #}
+      {% if can_audit_messages %}
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages">訊息查詢</a>
+      {% endif %}
     </div>
   </header>
 
