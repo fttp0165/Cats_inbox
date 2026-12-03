@@ -102,6 +102,7 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
   padding: .18rem .6rem; border-radius: 999px;
   font-size: .72rem; font-weight: 600; letter-spacing: .03em; line-height: 1.4;
   background: #eef1f5; color: var(--ink-soft);
+  white-space: nowrap;   /* T33:Benny 截圖「已停用」被折成兩行 */
 }
 .pill-brand { background: var(--brand-soft); color: var(--brand-ink); }
 .pill-amber { background: var(--amber-soft); color: var(--amber-ink); }
@@ -197,6 +198,7 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .table-card thead th {
   background: #f7f9fc; color: var(--muted); font-size: .75rem; font-weight: 700;
   letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--line);
+  white-space: nowrap;   /* T33:「平台狀態」原本被折成兩行;寬度不夠時表格在 .table-responsive 裡自己橫捲 */
 }
 .table-card td { vertical-align: middle; font-size: .9rem; }
 .sub-code { white-space: nowrap; }   /* 36 字元逐字折行會變成一條直的數字柱;寬度不夠讓表格自己捲 */
@@ -215,6 +217,31 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .role-toggle.is-on:hover::before { background: var(--red); }
 /* T20:角色狀態另以文字標示,按鈕只寫動作(#57606a 對白底 6.3:1,過 WCAG AA) */
 .role-state { display: block; font-size: .78rem; color: #57606a; margin-bottom: 2px; }
+/* T33:表頭排序連結 */
+.sort-link { color: inherit; text-decoration: none; }
+.sort-link:hover, .sort-link:focus-visible { color: var(--brand-ink); text-decoration: underline; }
+/* T31:勾選框欄與批次工具列 */
+.col-check { width: 2.25rem; }
+.bulk-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem;
+  padding: .75rem 1rem; border-bottom: 1px solid var(--line); background: #fbfcfe;
+}
+/* T32:部門清單(原生 <details>,零 JS) */
+.dept-filter { position: relative; }
+.dept-filter > summary { list-style: none; }
+.dept-filter > summary::-webkit-details-marker { display: none; }
+.dept-list {
+  position: absolute; z-index: 20; left: 0; margin: .35rem 0 0; padding: .4rem 0; list-style: none;
+  min-width: 16rem; max-width: min(28rem, calc(100vw - 2rem)); max-height: 60vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.dept-list a { display: flex; justify-content: space-between; gap: 1rem; padding: .3rem 1rem; color: var(--ink); text-decoration: none; }
+.dept-list a:hover, .dept-list a:focus-visible { background: #f3f6fa; }
+.dept-list a[aria-current] { font-weight: 700; color: var(--brand-ink); }
+.dept-list .dept-d1 a { padding-left: 2rem; }
+.dept-list .dept-d2 a { padding-left: 3rem; }
+.dept-list .dept-d3 a { padding-left: 4rem; }
+.dept-count { color: var(--muted); font-size: .8rem; }
 .table-foot { padding: .9rem 1rem; border-top: 1px solid var(--line); background: #fbfcfe; }
 
 /* ── 置中卡片(待開通 / 已登出)─────────────────────────────────────── */

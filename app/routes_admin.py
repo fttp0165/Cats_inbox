@@ -14,10 +14,12 @@
 
 from __future__ import annotations
 
+import re
+import urllib.parse
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select as select_
 
 from app.templating import make_templates, nav_context
 from app.authz import (
@@ -48,6 +50,26 @@ USER_FILTERS = {
     "shared": "共用帳號",
     "disabled": "已停用",
 }
+
+# T31:批次只開放這兩個角色。🔴 `announcer` / `admin` deny-by-default(優化計畫書 §5.2 條件 1),
+#   不該一次給一群人 —— 逐人按鈕仍可用,那是一次一個的明確決定。
+BULK_ROLES = ("reader", "sender")
+# T31:批次時共用帳號**另外**略過的角色(Benny 2026-12-02「共用帳號不可寄」;優化計畫書 §5.2 條件 5)。
+#   ⚠ 只管批次:逐人按鈕維持現狀,規則留到 M6(T16b 自動授 sender)一起定。
+BULK_SHARED_SKIP_ROLES = ("sender",)
+# T31:一次最多幾人。🔴 上限由 Starlette 決定:表單解析預設**最多 1000 個欄位**,超過就在進到本服務之前回
+#   `{"detail": "Too many fields…"}`(JSON、不是我們的錯誤頁)。批次表單另有 csrf / role / enabled / view 四欄,
+#   取 900 留餘裕;超過時頁面不給「全選」,請先篩部門(模板依 `bulk_max` 判斷)。計畫原寫 2000,實測後改。
+BULK_MAX = 900
+
+# T33:可排序的欄位;第一次點的方向(最後登入先看新的)
+SORT_KEYS = ("dept", "username", "name", "login")
+DEFAULT_SORT = "dept"
+FIRST_DIR = {"login": "desc"}
+# T32:「(無部門)」的篩選值 —— 不會與部門名稱撞(部門名稱來自名冊 `org[].name`,不以底線開頭)
+DEPT_NONE = "__none__"
+# T32:轉址錨點只接受 sub 的形狀(UUID / 一般識別字);其餘不加錨點
+_ANCHOR_SAFE = re.compile(r"[0-9A-Za-z-]{1,64}")
 
 
 def _merge_people(people: dict, users: dict) -> list[dict]:
@@ -84,17 +106,168 @@ def _merge_people(people: dict, users: dict) -> list[dict]:
     return rows
 
 
+def _is_disabled(row: dict) -> bool:
+    """「已停用」= 平台已停用(名冊 `enabled=false`)**或**本服務已停用(`app_user.is_active=false`)(T26 的定義)。"""
+    return row["platform_enabled"] is False or not row["is_active"]
+
+
 def _filtered(rows: list[dict], show: str) -> list[dict]:
-    """套用篩選;未知的值當作「全部」(不回錯:這只是畫面偏好)。"""
+    """套用篩選;未知的值當作「全部」(不回錯:這只是畫面偏好)。
+
+    T30(Benny 2026-12-03「停用的就不要顯示了」):**除了「已停用」之外的每個篩選都先排除已停用的人** ——
+    名冊同步後列表會出現大量離職者,而他們不能再被授任何角色(T26),列出來只佔畫面。
+    要收回離職者身上還留著的角色,走「已停用」篩選。
+    """
+    if show == "disabled":
+        return [r for r in rows if _is_disabled(r)]
+    rows = [r for r in rows if not _is_disabled(r)]
     if show == "logged_in":
         return [r for r in rows if r["last_login_at"] is not None]
     if show == "never":
         return [r for r in rows if r["last_login_at"] is None]
     if show == "shared":
         return [r for r in rows if r["shared"]]
-    if show == "disabled":
-        return [r for r in rows if r["platform_enabled"] is False or not r["is_active"]]
     return rows
+
+
+# ── T32:部門篩選 ─────────────────────────────────────────────────────────
+def _dept_labels(org_label: str | None) -> list[str]:
+    """一個人的部門名稱(`org_label_for` 以「、」串多個部門)。"""
+    return [s for s in (org_label or "").split("、") if s]
+
+
+def _dept_prefixes(label: str) -> list[str]:
+    """「新竹 / RF 測試部」→ ["新竹", "新竹 / RF 測試部"]:每一層都是一個可選的篩選值。"""
+    parts = label.split(" / ")
+    return [" / ".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def _known_depts(org_labels) -> set[str]:
+    """可接受的 `dept` 值 = 所有部門名稱的每一層 + 「(無部門)」。不在這裡的值一律當作「全部部門」。"""
+    known = {DEPT_NONE}
+    for org_label in org_labels:
+        for label in _dept_labels(org_label):
+            known.update(_dept_prefixes(label))
+    return known
+
+
+def _in_dept(row: dict, dept: str) -> bool:
+    """選上層含下層;多部門的人任一個符合就算。"""
+    labels = _dept_labels(row["org_label"])
+    if dept == DEPT_NONE:
+        return not labels
+    return any(lab == dept or lab.startswith(dept + " / ") for lab in labels)
+
+
+def _dept_options(rows: list[dict]) -> list[dict]:
+    """部門清單(每一層一項,帶目前檢視下的人數)。排序依完整路徑 —— 上層自然排在下層前面。"""
+    counts: dict[str, int] = {}
+    none = 0
+    for r in rows:
+        labels = _dept_labels(r["org_label"])
+        if not labels:
+            none += 1
+            continue
+        for p in {p for lab in labels for p in _dept_prefixes(lab)}:
+            counts[p] = counts.get(p, 0) + 1
+    options = [{"value": p, "label": p.rsplit(" / ", 1)[-1], "depth": p.count(" / "), "count": c}
+               for p, c in sorted(counts.items())]
+    if none:
+        options.append({"value": DEPT_NONE, "label": "(無部門)", "depth": 0, "count": none})
+    return options
+
+
+# ── T33:排序 ─────────────────────────────────────────────────────────────
+def _sort_value(row: dict, key: str):
+    """排序用的值;None = 空值(一律排最後)。"""
+    if key == "username":
+        return (row["username"] or "").casefold() or None
+    if key == "name":
+        # 中文名 → 英文名 → 登入時的顯示名稱快取(「—」= 沒有)
+        name = row["name_zh"] or row["name"] or (None if row["display_name"] == "—" else row["display_name"])
+        return name.casefold() if name else None
+    if key == "login":
+        return row["last_login_at"]
+    return row["org_label"] or None
+
+
+def _sorted(rows: list[dict], key: str, desc: bool) -> list[dict]:
+    """排序;🔴 **空值一律排最後**,不論升降冪(否則降冪時一整片「—」會排在最前面)。
+
+    中文依 Unicode 碼位 = 部首、筆畫的順序(不是注音)。同值時維持 `_merge_people` 的「部門 → 帳號」順序
+    —— Python 的排序是穩定的,`reverse=True` 也一樣。
+    """
+    have = [r for r in rows if _sort_value(r, key) is not None]
+    missing = [r for r in rows if _sort_value(r, key) is None]
+    have.sort(key=lambda r: _sort_value(r, key), reverse=desc)
+    return have + missing
+
+
+# ── T32:檢視參數(show / dept / sort / dir)────────────────────────────
+VIEW_KEYS = ("show", "dept", "sort", "dir")
+
+
+def _clean_view(show, dept, sort, direction, known_depts: set[str]) -> dict:
+    """把四個檢視參數逐一驗過;不合法的值換成預設(不回錯:這只是畫面偏好)。"""
+    sort = sort if sort in SORT_KEYS else DEFAULT_SORT
+    first = FIRST_DIR.get(sort, "asc")
+    return {
+        "show": show if show in USER_FILTERS else "all",
+        "dept": dept if dept in known_depts else "",
+        "sort": sort,
+        "dir": direction if direction in ("asc", "desc") else first,
+    }
+
+
+def _view_qs(view: dict, extra: dict | None = None) -> str:
+    """組 query string,**只放非預設值**(預設檢視的網址維持乾淨的 `/admin/users`)。"""
+    items = []
+    if view.get("show", "all") != "all":
+        items.append(("show", view["show"]))
+    if view.get("dept"):
+        items.append(("dept", view["dept"]))
+    sort = view.get("sort", DEFAULT_SORT)
+    if sort != DEFAULT_SORT:
+        items.append(("sort", sort))
+    if view.get("dir", FIRST_DIR.get(sort, "asc")) != FIRST_DIR.get(sort, "asc"):
+        items.append(("dir", view["dir"]))
+    items += [(k, v) for k, v in (extra or {}).items() if v not in (None, "")]
+    return urllib.parse.urlencode(items)
+
+
+def _view_from_form(view: str, known_depts: set[str]) -> dict:
+    """POST 表單帶回的 `view`(目前檢視的 query string)→ 驗過的檢視。
+
+    🔴 **不是把字串原樣接到轉址後面**:只取 `VIEW_KEYS` 四個鍵、每個值逐一驗過再由 `_view_qs` 重組,
+       轉址路徑寫死 `/admin/users` —— 不可能被帶去別的站(open redirect),也帶不進 CR/LF。
+    """
+    q = urllib.parse.parse_qs(view or "", keep_blank_values=False)
+    first = {k: (q.get(k) or [""])[0] for k in VIEW_KEYS}
+    return _clean_view(first["show"], first["dept"], first["sort"], first["dir"], known_depts)
+
+
+def _users_url(base_path: str, view: dict, extra: dict | None = None, anchor: str | None = None) -> str:
+    qs = _view_qs(view, extra)
+    url = f"{base_path}/admin/users" + (f"?{qs}" if qs else "")
+    if anchor and _ANCHOR_SAFE.fullmatch(anchor):
+        url += f"#u-{anchor}"
+    return url
+
+
+def _grant_refusal(person, role: str, *, bulk: bool = False) -> str | None:
+    """「啟用」前依名冊狀態判斷可不可以授;回傳拒絕代碼,None = 可以(逐人與批次共用同一套規則)。
+
+    🔴 只擋「啟用」—— 停用永遠放行(收權不該被任何前置條件卡住)。名冊上沒有的人(沒同步過)不在這裡擋。
+    """
+    if person is None:
+        return None
+    if not person.enabled:
+        return "person_disabled"           # 平台上已停用(多半是離職)的人不得再被授任何角色
+    if person.shared and role in SHARED_ACCOUNT_FORBIDDEN_ROLES:
+        return "shared_account_not_allowed"
+    if bulk and person.shared and role in BULK_SHARED_SKIP_ROLES:
+        return "shared_account_not_allowed"
+    return None
 
 
 def build_admin_router(*, settings) -> APIRouter:
@@ -109,38 +282,92 @@ def build_admin_router(*, settings) -> APIRouter:
     templates = make_templates()
 
     @router.get("/users", response_class=HTMLResponse, include_in_schema=False)
-    def users(request: Request, show: str = "all",
+    def users(request: Request, show: str = "all", dept: str = "", sort: str = DEFAULT_SORT,
+              direction: str = Query("", alias="dir"), select: str = "",
+              ok: str = "", skip: str = "", role: str = "", enabled: str = "",
               identity=Depends(require_capability(CAP_MANAGE_ROLES))):
         """所有人列表(平台名冊 ∪ 本地使用者)+ 角色開關(T26 起;原為只列登入過的人)。
 
-        參數: show — 篩選(`USER_FILTERS` 之一;未知值 = 全部)
+        參數: show — 篩選(`USER_FILTERS` 之一;未知值 = 全部);
+              dept — 部門(T32;選上層含下層;未知值 = 全部部門);
+              sort / dir — 排序(T33;`SORT_KEYS` 之一 / asc、desc;未知值 = 預設);
+              select — `all` = 這一頁的勾選框全部打勾(T31 的「全選」,零 JS);
+              ok / skip / role / enabled — 批次操作的結果(T31,由批次端點轉址帶回,只用來顯示)
         回傳: 200 HTML
         副作用: 讀資料庫
         錯誤: 未登入 → 401;非 admin → 403
 
         🔴 名冊只用於**顯示**與「先派角色」的前置檢查;授權仍只看 `user_role`(計畫書 §3.2)。
+        ⚠ 部門值會出現在網址的 query;存取紀錄只記路徑(T21),不會進 log。
         """
         from app.directory import last_sync
 
         sub, roles = identity
-        show = show if show in USER_FILTERS else "all"
         with session_scope() as db:
-            people = {p.sub: p for p in db.scalars(select(DirectoryPerson))}
+            people = {p.sub: p for p in db.scalars(select_(DirectoryPerson))}
             users_by_sub = {u.sub: u for u in db.query(AppUser).all()}
             all_rows = _merge_people(people, users_by_sub)
             run = last_sync(db)
             sync = None if run is None else {
                 "synced_at": run.synced_at, "actor_sub": run.actor_sub, "total": run.total,
             }
-        rows = _filtered(all_rows, show)
+        view = _clean_view(show, dept, sort, direction, _known_depts(r["org_label"] for r in all_rows))
+        shown = _filtered(all_rows, view["show"])
+        dept_options = _dept_options(shown)                 # 人數依「目前篩選」算,不受已選部門影響
+        rows = [r for r in shown if _in_dept(r, view["dept"])] if view["dept"] else shown
+        rows = _sorted(rows, view["sort"], view["dir"] == "desc")
+
+        base = f"{settings.base_path}/admin/users"
+
+        def href(**changes) -> str:
+            """組本頁的連結:改 `changes` 指定的檢視參數,其餘照目前檢視(篩選、部門、排序互相保留)。"""
+            v = dict(view)
+            extra = {}
+            for k, val in changes.items():
+                if k in VIEW_KEYS:
+                    v[k] = val or ("all" if k == "show" else "")
+                else:
+                    extra[k] = val
+            if "sort" in changes and "dir" not in changes:
+                v["dir"] = FIRST_DIR.get(v["sort"], "asc")
+            qs = _view_qs(v, extra)
+            return base + (f"?{qs}" if qs else "")
+
+        # T33:表頭連結 —— 正在排的欄位再點一次反向;換欄位則用那個欄位的第一次方向
+        sort_heads = {}
+        for key in SORT_KEYS:
+            active = key == view["sort"]
+            nxt = ("desc" if view["dir"] == "asc" else "asc") if active else FIRST_DIR.get(key, "asc")
+            sort_heads[key] = {"href": href(sort=key, dir=nxt), "active": active, "dir": view["dir"]}
+
+        # T31:批次結果(只顯示;數字與角色都驗過形狀,不是就不顯示)
+        bulk_result = None
+        if ok.isdigit() and skip.isdigit() and role in BULK_ROLES and enabled in ("0", "1"):
+            bulk_result = {"ok": int(ok), "skip": int(skip), "role": role, "enabled": enabled == "1"}
+
+        disabled_total = sum(1 for r in all_rows if _is_disabled(r))
         return templates.TemplateResponse(
             request=request,
             name="admin_users.html",
             context={
                 "rows": rows,
                 "total_rows": len(all_rows),
-                "show": show,
+                "active_total": len(all_rows) - disabled_total,
+                "disabled_total": disabled_total,
+                "show": view["show"],
+                "view": view,
+                "filtered": view["show"] != "all" or bool(view["dept"]),
                 "filters": USER_FILTERS,
+                "dept_options": dept_options,
+                "dept_label": ("(無部門)" if view["dept"] == DEPT_NONE else view["dept"]),
+                "sort_heads": sort_heads,
+                "href": href,
+                # 每張 POST 表單帶回目前檢視,按完回到同一個篩選 / 部門 / 排序(T32)
+                "view_qs": _view_qs(view),
+                "select_all": select == "all",
+                "bulk_roles": BULK_ROLES,
+                "bulk_max": BULK_MAX,
+                "bulk_result": bulk_result,
                 "sync": sync,
                 "shared_forbidden": SHARED_ACCOUNT_FORBIDDEN_ROLES,
                 "all_roles": ALL_ROLES,
@@ -149,7 +376,7 @@ def build_admin_router(*, settings) -> APIRouter:
                 # T08c:頁尾顯示本人 sub(零人名)、導覽列依能力顯示入口
                 "sub": sub,
                 **nav_context(roles, active="admin"),
-                # 🔴 T10b:這一頁的兩個表單都要帶 CSRF token。
+                # 🔴 T10b:這一頁的每一張表單都要帶 CSRF token。
                 #    後端驗了而模板忘了放,症狀是**那個按鈕從此無效**,
                 #    而它回 403 —— 看起來像權限問題,查錯方向。
                 "csrf_token": csrf_token_for(request),
@@ -157,18 +384,24 @@ def build_admin_router(*, settings) -> APIRouter:
             headers={"Cache-Control": "no-store"},
         )
 
+    def _known_depts_in(db) -> set[str]:
+        """轉址驗 `dept` 用:目前名冊上所有部門的每一層。"""
+        return _known_depts(db.scalars(select_(DirectoryPerson.org_label).distinct()))
+
     @router.post("/users/roles", include_in_schema=False)
     def set_role(
         sub: str = Form(...),
         role: str = Form(...),
         enabled: str = Form(...),
+        view: str = Form(default=""),
         _csrf=Depends(require_csrf),
         identity=Depends(require_capability(CAP_MANAGE_ROLES)),
     ):
         """派/停某人的某個角色。
 
-        參數: sub — 對象;role — `ALL_ROLES` 之一;enabled — "1"/"0"
-        回傳: 302 回清單頁
+        參數: sub — 對象;role — `ALL_ROLES` 之一;enabled — "1"/"0";
+              view — 目前檢視的 query string(T32;驗過才用,見 `_view_from_form`)
+        回傳: 303 回清單頁的同一個檢視,錨點到那一列(T32)
         副作用: INSERT 或 UPDATE 一列 `user_role`
         錯誤: 未知角色 → 400
 
@@ -197,14 +430,14 @@ def build_admin_router(*, settings) -> APIRouter:
         pre_granted = False
         with session_scope() as db:
             # T26:名冊上的狀態只擋「**啟用**」—— 停用角色永遠放行(收權不該被任何前置條件卡住)。
+            # T31:判斷抽成 `_grant_refusal`,與批次端點同一套規則。
             person = person_of(db, sub)
-            if want and person is not None:
-                if not person.enabled:
-                    # 🔴 平台上已停用(多半是離職)的人不得再被授任何角色
-                    raise BadRequest("person_disabled", "平台上已停用的帳號不能授角色")
-                if person.shared and role in SHARED_ACCOUNT_FORBIDDEN_ROLES:
-                    raise BadRequest("shared_account_not_allowed",
-                                     "共用帳號不得持有 admin / announcer(背後不只一個人,稽核不成立)")
+            refusal = _grant_refusal(person, role) if want else None
+            if refusal == "person_disabled":
+                raise BadRequest("person_disabled", "平台上已停用的帳號不能授角色")
+            if refusal == "shared_account_not_allowed":
+                raise BadRequest("shared_account_not_allowed",
+                                 "共用帳號不得持有 admin / announcer(背後不只一個人,稽核不成立)")
             # T20:對象必須是本地已存在的人。原本對不存在的 sub 也回成功並記一筆稽核,
             #   在 PostgreSQL 上則是外鍵違反 → 500(SDP-06)。
             # T26:例外 = 名冊上有、啟用中、仍在名冊裡 → 先建本地列再派(「對未登入的人先派角色」)。
@@ -220,10 +453,88 @@ def build_admin_router(*, settings) -> APIRouter:
                 set_role_enabled(db, sub, role, enabled=True)
             else:
                 set_role_enabled(db, sub, role, enabled=False)
+            back = _view_from_form(view, _known_depts_in(db))
 
         log_event("role_changed", actor=actor_sub, target=sub, role=role, enabled=want,
                   via="pre_grant" if pre_granted else "admin")
-        return RedirectResponse(f"{settings.base_path}/admin/users", status_code=303)
+        return RedirectResponse(_users_url(settings.base_path, back, anchor=sub), status_code=303)
+
+    @router.post("/users/roles/bulk", include_in_schema=False)
+    def bulk_roles(
+        identity=Depends(require_capability(CAP_MANAGE_ROLES)),
+        _csrf=Depends(require_csrf),
+        role: str = Form(...),
+        enabled: str = Form(...),
+        subs: list[str] | None = Form(default=None),
+        view: str = Form(default=""),
+    ):
+        """批次派 / 停一個角色給勾選的人(T31;Benny 2026-12-03「批次啟用」)。
+
+        參數: subs — 勾選的人(可重複欄位);role — `BULK_ROLES` 之一;enabled — "1"/"0";
+              view — 目前檢視(同 `set_role`)
+        回傳: 303 回清單頁的同一個檢視,帶 `role` / `enabled` / `ok` / `skip` 讓頁面顯示結果
+        副作用: 對每個可處理的人 INSERT 或 UPDATE 一列 `user_role`(名冊上有、沒登入過的人先建本地列);
+                全部在**一個交易**裡
+        錯誤: 非 admin → 403;CSRF 不符 → 403;角色不在 `BULK_ROLES` → 400;沒勾任何人 → 400;超過 `BULK_MAX` → 400
+
+        🔴 規則與逐人按鈕同一套(`_grant_refusal`),再加兩條只屬於批次的:
+           ① 共用帳號略過 `sender`(`BULK_SHARED_SKIP_ROLES`);② 本服務已停用的人不授角色。
+           **略過不是錯誤** —— 一群人裡有幾個不適用是常態,整批失敗反而要人逐一找出是誰。
+        🔴 稽核:**每個對象各記一筆** `role_changed`(`via=bulk`;先建本地列的是 `bulk_pre_grant`),只有 sub / 角色 / 開關 —— 與逐人那條同形狀,
+           事後查「誰給了誰 sender」不必分兩種格式。不記姓名、不記部門。
+        """
+        actor_sub, _roles = identity
+        if role not in BULK_ROLES:
+            raise BadRequest("bulk_role_not_allowed", "批次只能處理 reader / sender;announcer / admin 請逐人操作")
+        if enabled not in ("0", "1"):
+            raise BadRequest("bad_enabled", "enabled 只能是 0 或 1")
+        # 去重、保留順序;過長的值(> 64,`app_user.sub` 的欄寬)直接不理 —— 不可能是任何人
+        targets = list(dict.fromkeys(s for s in (subs or []) if s and len(s) <= 64))
+        if not targets:
+            raise BadRequest("no_selection", "沒有勾選任何人")
+        if len(targets) > BULK_MAX:
+            raise BadRequest("too_many_selected", f"一次最多 {BULK_MAX} 人")
+        want = enabled == "1"
+
+        from app.repo import create_user_for_pre_grant, grant_role, set_role_enabled
+
+        done: list[tuple[str, bool]] = []      # (sub, 是否先建本地列)
+        skipped = 0
+        with session_scope() as db:
+            people = {p.sub: p for p in db.scalars(select_(DirectoryPerson).where(DirectoryPerson.sub.in_(targets)))}
+            locals_ = {u.sub: u for u in db.query(AppUser).filter(AppUser.sub.in_(targets)).all()}
+            for target in targets:
+                person, user = people.get(target), locals_.get(target)
+                if not want:
+                    # 停用永遠放行;本地沒有這個人 = 本來就沒有角色,算略過
+                    if user is None:
+                        skipped += 1
+                        continue
+                    set_role_enabled(db, target, role, enabled=False)
+                    done.append((target, False))
+                    continue
+                if _grant_refusal(person, role, bulk=True) or (user is not None and not user.is_active):
+                    skipped += 1
+                    continue
+                pre = False
+                if user is None:
+                    if person is None or not person.present:
+                        skipped += 1           # 本地與名冊都查無此人(或已不在名冊)
+                        continue
+                    create_user_for_pre_grant(db, target)
+                    pre = True
+                grant_role(db, target, role, granted_by=actor_sub)
+                set_role_enabled(db, target, role, enabled=True)
+                done.append((target, pre))
+            back = _view_from_form(view, _known_depts_in(db))
+
+        # 交易成功之後才記(與逐人那條一致:寫失敗就沒有稽核列,不會留下沒發生的事)。
+        # `via` 沿用既有欄位區分「先建本地列再派」—— 不新增 log 欄位(T21 白名單守門)。
+        for target, pre in done:
+            log_event("role_changed", actor=actor_sub, target=target, role=role, enabled=want,
+                      via="bulk_pre_grant" if pre else "bulk")
+        extra = {"role": role, "enabled": enabled, "ok": str(len(done)), "skip": str(skipped)}
+        return RedirectResponse(_users_url(settings.base_path, back, extra), status_code=303)
 
     # ══════════════════════════════════════════════════════════════════
     # T26:名冊同步的預覽與寫入(發起 step-up 的按鈕在 `routes_auth`,因為它要開 OIDC 交易)
