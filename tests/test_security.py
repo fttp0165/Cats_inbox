@@ -361,7 +361,7 @@ def test_html_pages_have_strict_csp(app_client, path):
     assert " *" not in csp and "*;" not in csp, f"🔴 CSP 含萬用字元:{csp}"
 
 
-def test_every_html_response_has_csp(app_client):
+def test_every_html_response_has_csp(app_client_bootstrap):
     """**列舉所有 GET 路由**,凡回 `text/html` 者一律要有 CSP。
 
     🔴 這條的用意是**涵蓋未來的新頁面**。逐路由加標頭的話,下一個新頁面
@@ -370,7 +370,10 @@ def test_every_html_response_has_csp(app_client):
     """
     from tests.conftest import iter_routes
 
-    http, transport = app_client
+    # ⚠ T23 改用 bootstrap 管理員(reader + admin):`/inbox/docs`(Swagger UI)關閉之後,
+    #   reader 身分能列舉到的 HTML 頁只剩 3 個,低於下面的下限。**不是把下限調低**(那是放水),
+    #   而是讓列舉多涵蓋兩個後台頁 —— 守門因此比原本多驗兩頁,下限由 4 提高到 5。
+    http, transport = app_client_bootstrap
     _login(http, transport)
 
     checked = []
@@ -397,8 +400,8 @@ def test_every_html_response_has_csp(app_client):
     #    所以一直全綠,**一個真正的頁面都沒驗到**。
     #    改走 `iter_routes` 之後,還必須斷言「真正的頁面在裡面」,
     #    否則同樣的空過會再發生一次。
-    assert len(checked) >= 4, f"只檢查到 {len(checked)} 個 HTML 路由:{checked}"
-    for must in ("/inbox/", "/inbox/pending", "/inbox/logged-out/"):
+    assert len(checked) >= 5, f"只檢查到 {len(checked)} 個 HTML 路由:{checked}"
+    for must in ("/inbox/", "/inbox/pending", "/inbox/logged-out/", "/inbox/admin/users", "/inbox/admin/sources"):
         assert must in checked, f"🔴 {must} 沒有被列舉到:{checked}"
 
 
@@ -489,3 +492,79 @@ def test_rendered_pages_have_no_inline_style_attributes(app_client, db_session):
         # 拿掉 <style> 區塊本身(它是合法的、帶 nonce 的元素)
         stripped = re.sub(r"<style\b.*?</style>", "", html, flags=re.S)
         assert 'style="' not in stripped, f"🔴 {path} 有行內樣式屬性,CSP 會把它擋掉"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# T23:公開的 API 文件端點關閉;動態回應一律 no-store
+# ═══════════════════════════════════════════════════════════════════
+@pytest.mark.parametrize("path", ["/inbox/docs", "/inbox/openapi.json", "/redoc", "/docs", "/openapi.json"])
+def test_api_docs_endpoints_are_not_public(app_client, path):
+    """自動產生的 API 文件端點一律不存在(SAS-14、SAZ-08、SIS-11、UXF-13)。
+
+    🔴 Swagger UI 的 HTML 引用外部 CDN —— 違反契約 §4.10「禁外部 CDN」,又被自家 CSP 擋成白頁:
+       既違規又沒用。推送來源的對接文件是 `docs/來源接入指南.md`,不是線上 Swagger。
+    """
+    http, _ = app_client
+    r = http.get(path)
+    assert r.status_code == 404, f"{path} 應不存在,實得 {r.status_code}"
+
+
+def _cache_control(r) -> str:
+    return r.headers.get("cache-control", "")
+
+
+def test_every_dynamic_response_is_no_store(app_client_bootstrap, db_session):
+    """`/inbox/` 底下每一個動態回應都要 `no-store`(SAZ-10、PRC-11)。
+
+    🔴 原本 no-store 是**逐路由手寫**的,而 JSON API 一支都沒有 —— 收件匣的內容可能被
+       瀏覽器或中間快取留住。改由全域中介層補上;本測試**列舉**而不是挑幾支(T10b 的教訓:
+       挑樣本的守門會在沒被挑到的那一支上空過)。
+    """
+    http, transport = app_client_bootstrap
+    # 未登入的錯誤頁也要 no-store(它們帶著「你是誰」的線索)
+    anonymous = ["/inbox/", "/inbox/api/v1/messages", "/inbox/no-such-page"]
+    for path in anonymous:
+        r = http.get(path, headers={"Accept": "text/html"})
+        assert "no-store" in _cache_control(r), f"未登入 {path} → {r.status_code} 缺 no-store:{_cache_control(r)!r}"
+    _login(http, transport)
+    logged_in = [
+        "/inbox/", "/inbox/me", "/inbox/health", "/inbox/pending",
+        "/inbox/api/v1/messages", "/inbox/api/v1/messages/unread-count",
+        "/inbox/api/v1/announcements/active", "/inbox/admin/users", "/inbox/admin/sources",
+        "/inbox/announcements/new",
+    ]
+    checked = 0
+    for path in logged_in:
+        r = http.get(path)
+        assert r.status_code < 500, f"{path} → {r.status_code}"
+        assert "no-store" in _cache_control(r), f"{path} → {r.status_code} 缺 no-store:{_cache_control(r)!r}"
+        checked += 1
+    assert checked >= 10
+
+
+def test_static_assets_are_not_forced_to_no_store(app_client):
+    """反向:同源靜態 CSS 不得被一起改成 no-store(每次換頁都重抓是白費頻寬)。"""
+    http, _ = app_client
+    r = http.get("/inbox/assets/app.css")
+    assert r.status_code == 200
+    assert "no-store" not in _cache_control(r), _cache_control(r)
+
+
+def test_openapi_export_is_in_sync(app_client):
+    """repo 內的 `docs/api/openapi.json` 必須等於程式現在產生的 schema(T23)。
+
+    線上的 `/inbox/openapi.json` 關閉後,推送來源的規格權威改為這份匯出檔(來源接入指南)。
+    🔴 匯出檔會漂移 —— 改了端點忘了重匯,來源就照著過期的契約寫。不一致即紅。
+    修法:`python3 tools/export_openapi.py`。
+    """
+    import importlib.util
+
+    from tests.conftest import ROOT
+
+    spec = importlib.util.spec_from_file_location("export_openapi", ROOT / "tools" / "export_openapi.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    http, _ = app_client
+    want = mod.render_schema(http.app)
+    got = (ROOT / "docs" / "api" / "openapi.json").read_text(encoding="utf-8")
+    assert got == want, "docs/api/openapi.json 與程式不一致 —— 請跑 python3 tools/export_openapi.py"

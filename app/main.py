@@ -46,9 +46,15 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     app = FastAPI(
         title="cats-inbox",
         version=__version__,
-        # OpenAPI 文件也掛在子路徑下,避免與平台其他 App 的 /docs 撞路徑
-        docs_url=f"{settings.base_path}/docs",
-        openapi_url=f"{settings.base_path}/openapi.json",
+        # T23:自動產生的 API 文件端點**全部關閉**(SAS-14、SAZ-08、SIS-11、UXF-13)。
+        #   🔴 Swagger UI 的 HTML 引用外部 CDN —— 違反契約 §4.10「禁外部 CDN」,又被本服務自己的
+        #      CSP 擋成白頁:既違規又沒用;openapi.json 免登入就能讀,列出全部端點(含推送 API)。
+        #   推送來源的對接文件是 `docs/來源接入指南.md`。schema 仍由 FastAPI 產生,
+        #   `app.openapi()` 照樣可呼叫(測試用它守推送契約,見 test_push.py)。
+        #   ⚠ `redoc_url` 也要明寫 None:它的預設值是根路徑 `/redoc`,不寫就會留著一個沒人知道的端點。
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     # 所有路由統一掛前綴;新增路由一律加進這個 router,不要直接掛 app
@@ -158,6 +164,16 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         # 這兩個不屬於 CSP,但缺了同樣沒有症狀
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
+        # T23:動態回應一律 no-store(SAZ-10、PRC-11)。原本是逐路由手寫(9 處),而 JSON API
+        #   一支都沒有 —— 收件匣內容可能被瀏覽器或中間快取留住。與 CSP 同一個理由放在這裡:
+        #   逐路由加,下一支新路由會忘記,而忘記沒有症狀。
+        #   ⚠ 只在**沒有**設定時補,不覆寫路由自己明寫的值;同源靜態資源(`/assets/`)例外 ——
+        #     CSS 每次換頁都重抓是白費頻寬,而它不含任何人的資料。
+        path = request.url.path
+        if (path.startswith(f"{settings.base_path}/")
+                and not path.startswith(f"{settings.base_path}/assets/")
+                and "cache-control" not in response.headers):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     # ── 靜態資源(T08)────────────────────────────────────────────────

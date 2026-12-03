@@ -657,8 +657,10 @@ def test_openapi_documents_the_push_contract(app_client):
        寫進文件 —— 拿掉 `openapi_extra` 的話,文件上這個端點看起來不收任何 body,
        而**功能完全正常**,直到第一個來源系統照著文件寫出一個空請求。
     """
+    # T23:公開的 `/inbox/openapi.json` 已關閉(SAS-14 等);schema 仍由 FastAPI 產生,
+    #   直接呼叫 `app.openapi()` 驗 —— 守的性質(推送契約寫進 schema)不變,只是不再經過公開端點。
     http, _ = app_client
-    op = http.get("/inbox/openapi.json").json()["paths"][PUSH]["post"]
+    op = http.app.openapi()["paths"][PUSH]["post"]
     props = set(op["requestBody"]["content"]["application/json"]["schema"]["properties"])
     assert {"recipient_sub", "subject", "body", "action_url"} <= props, props
     assert "source_app" not in props, "🔴 文件上出現 source_app —— 它不得取自 body"
