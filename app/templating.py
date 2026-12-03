@@ -17,6 +17,8 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
+from app import __version__
+
 from app.authz import (
     CAP_MANAGE_ROLES,
     CAP_MANAGE_SOURCES,
@@ -114,7 +116,7 @@ def _identity_context(request) -> dict:
 
 
 def make_templates() -> Jinja2Templates:
-    """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器)。
+    """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器與全域 `app_version`)。
 
     回傳: Jinja2Templates
     副作用: 無
@@ -125,6 +127,11 @@ def make_templates() -> Jinja2Templates:
         context_processors=[_identity_context],
     )
     templates.env.filters["taipei"] = taipei
+    # T29:頁尾標示版本。🔴 唯一來源是 `app.__version__`(第八條4 的常數,release-image 驗它 = tag = compose);
+    #    模板寫死的話下一次換版頁面就會說謊而沒有測試會紅(`tests/test_ui_version.py` 第 3 支)。
+    #    放 env.globals 而不是 context processor:它不隨請求變,且錯誤頁、已登出頁也拿得到。
+    #    ⚠ 未登入的頁也會顯示 —— `/inbox/health` 本來就公開回傳 version,不是新的揭露。
+    templates.env.globals["app_version"] = __version__
     return templates
 
 

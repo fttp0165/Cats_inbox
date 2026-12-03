@@ -78,7 +78,8 @@
           <span class="app-identity" title="{{ sub }}">登入身分:<code class="app-sub">{{ sub }}</code></span>
         {% endif %}
       {% endblock %}
-      <span class="app-footer-brand">Sporton 統一入口 · 站內信</span>
+      {# T29:版號取自 app.__version__(app/templating.py 登記的全域變數),不得寫死 #}
+      <span class="app-footer-brand">Sporton 統一入口 · 站內信 · v{{ app_version }}</span>
     </div>
   </footer>
 
