@@ -134,24 +134,38 @@ def check_recipient(session: Session, *, sender_sub: str, recipient_sub: str | N
 
     條件:名冊裡有、`enabled`、`present`、不是自己。🔴 共用帳號**可以收**(不能寄是 T16b 的事)。
     """
-    reason = None
-    person = None
-    if not recipient_sub or len(recipient_sub) > 64:
-        reason = "unknown"
-    elif recipient_sub == sender_sub:
-        reason = "self"
-    else:
-        person = session.get(DirectoryPerson, recipient_sub)
-        if person is None:
-            reason = "unknown"
-        elif not person.enabled:
-            reason = "disabled"
-        elif not person.present:
-            reason = "absent"
+    reason = _recipient_problem(session, sender_sub=sender_sub, recipient_sub=recipient_sub)
     if reason:
         log_event("recipient_rejected", sub=sender_sub, reason=reason)
         raise RecipientNotAvailable()
     return recipient_sub
+
+
+def _recipient_problem(session: Session, *, sender_sub: str, recipient_sub: str | None) -> str | None:
+    """收件人收不到的原因代碼(`unknown` / `self` / `disabled` / `absent`),收得到回 None。
+
+    副作用: 無(只讀;**不寫 log**)
+    T16c 抽出:對話頁要先知道「還能不能回覆」才決定顯不顯示表單,而那不是一次寄信 ——
+    直接呼叫 `check_recipient` 會在每次開頁面時記一筆假的 `recipient_rejected`。
+    條件只寫在這裡一處,寄信與顯示共用。
+    """
+    if not recipient_sub or len(recipient_sub) > 64:
+        return "unknown"
+    if recipient_sub == sender_sub:
+        return "self"
+    person = session.get(DirectoryPerson, recipient_sub)
+    if person is None:
+        return "unknown"
+    if not person.enabled:
+        return "disabled"
+    if not person.present:
+        return "absent"
+    return None
+
+
+def can_receive(session: Session, *, sender_sub: str, recipient_sub: str | None) -> bool:
+    """對方現在收得到我的信嗎(T16c 對話頁決定顯不顯示回覆表單)。不寫 log。"""
+    return _recipient_problem(session, sender_sub=sender_sub, recipient_sub=recipient_sub) is None
 
 
 def _check_rate(session: Session, *, sub: str, new_thread: bool) -> None:
@@ -196,6 +210,11 @@ def _other_sub(session: Session, *, thread: Thread, sub: str) -> str:
     return session.scalar(
         select(ThreadParticipant.sub)
         .where(ThreadParticipant.thread_id == thread.id, ThreadParticipant.sub != sub))
+
+
+def peer_of(session: Session, *, thread: Thread, sub: str) -> str:
+    """1 對 1 對話裡的另一個人(T16c 對話頁用;呼叫方必須已經以 `open_thread` 確認 `sub` 是參與者)。"""
+    return _other_sub(session, thread=thread, sub=sub)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -356,6 +375,52 @@ def list_threads(session: Session, *, sub: str) -> list[dict]:
         out.append({"id": tid, "other_sub": other, "last_at": at, "unread": int(n or 0)})
     return out
 
+
+
+def last_messages(session: Session, *, thread_ids) -> dict:
+    """每一串的最後一則:`{thread_id: {"subject", "sender_sub"}}`(T16c 對話列表的預覽)。
+
+    副作用: 無(只讀;一次查詢,不逐串查)
+    🔴 只取**主旨**(內文第一行的前 60 字,寄信時就算好),不取內文 —— 維持「列表不碰內文」。
+    ⚠ 同一時間的兩則以 `id` 決勝,與 `open_thread` 的排序一致(列表的預覽與點進去看到的最後一則相同)。
+    """
+    ids = list(thread_ids)
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(Message.thread_id, Message.subject, Message.sender_sub)
+        .where(Message.thread_id.in_(ids))
+        .order_by(Message.thread_id, Message.created_at.desc(), Message.id.desc())).all()
+    out: dict = {}
+    for tid, subject, sender in rows:
+        out.setdefault(tid, {"subject": subject, "sender_sub": sender})
+    return out
+
+
+def person_labels(session: Session, subs) -> dict[str, str]:
+    """`{sub: "帳號 · 中文名 English"}`,取自平台名冊,**剔除不可見字元**(T16c;計畫書 §3.3)。
+
+    參數: subs — 要標示的 sub 集合
+    回傳: dict;名冊查不到、或帳號空白的 sub 不在裡面(呼叫方退回顯示完整 `sub`)
+    副作用: 一次 SELECT `directory_person`(`IN` 查詢)
+    🔴 **只認平台名冊**(T28 同一個理由):姓名本人可在 Keycloak 自改,帳號不行;
+       沒有帳號並列的標示可以冒充別人,所以帳號空白的列不給標示。
+    🔴 剔除雙向控制與零寬字元:名冊的值是平台的資料,不能拒收,只能在顯示前剔除 ——
+       否則一個名字可以在畫面上顯示成另一個名字(優化計畫書 §5.3 ⑧)。
+    """
+    from app.templating import account_label
+
+    wanted = {s for s in subs if s}
+    if not wanted:
+        return {}
+    out = {}
+    for p in session.scalars(select(DirectoryPerson).where(DirectoryPerson.sub.in_(wanted))):
+        username = strip_invisible(p.username).strip()
+        if not username:
+            continue
+        out[p.sub] = account_label(username, strip_invisible(p.name_zh) or None,
+                                   strip_invisible(p.name) or None, p.sub)
+    return out
 
 
 # ═══════════════════════════════════════════════════════════════════════

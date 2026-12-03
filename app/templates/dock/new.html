@@ -1,0 +1,13 @@
+{# 窗:找人 → 寫第一則(T16c)。內容與完整頁同一份 `partials/find_people.html`;
+   開對話送到 `/inbox/dock/start`,轉回窗內的對話(完整頁在窗裡是一片空白)。 #}
+{% extends "layout/dock.html" %}
+{% block title %}寫信{% endblock %}
+{% block head %}
+  <a class="dock-back" href="{{ list_href }}">{{ icons.icon("arrow", 14) }}寫信</a>
+{% endblock %}
+{% block head_actions %}
+  <a class="dock-link" href="{{ full_list_href }}new" target="_top">在完整頁面開啟</a>
+{% endblock %}
+{% block content %}
+  {% include "partials/find_people.html" %}
+{% endblock %}

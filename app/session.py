@@ -36,6 +36,18 @@ from app import clock as clock_module
 SESSION_COOKIE = "inbox_session"
 TX_COOKIE = "inbox_oidc_tx"
 
+# ── T16c:浮動訊息窗的靜默登入(M6 計畫書 v1.3 §3.4 ③④)──────────────
+# 🔴 靜默登入的交易**另開一個 cookie**:共用 `TX_COOKIE` 的話,使用者在 A 分頁停在登入頁時,
+#    B 分頁的徽章一觸發靜默登入就把它覆蓋掉,A 分頁登入完成時拿到「登入交易不存在」——
+#    而那個人什麼都沒做錯。callback 依 state 的前綴決定讀哪一個(前綴只用來選 cookie,
+#    state 本身照常以定時比較驗證)。
+SILENT_TX_COOKIE = "inbox_oidc_tx_silent"
+SILENT_STATE_PREFIX = "s."
+# 靜默登入失敗後的「安靜期」:這段時間內窗與徽章不再嘗試(否則未登入者在每個 App 每換一頁
+# 都多兩次轉址)。Path 限在 `/inbox/dock/`,完整頁不受影響。
+QUIET_COOKIE = "inbox_dock_quiet"
+QUIET_SECONDS = 300
+
 # access token 只剩這麼多秒時就主動續期(契約 §3.3 的 300 秒陷阱)。
 # 取 60 秒:比一次頁面請求的耗時大兩個數量級,又遠小於 300。
 REFRESH_MARGIN_SECONDS = 60
@@ -90,8 +102,11 @@ class PendingLogin:
     nonce: str
     code_verifier: str
     created_at: float
-    purpose: str = "login"          # "login" | "directory"
+    purpose: str = "login"          # "login" | "directory" | "silent"(T16c 浮動窗)
     for_sub: str | None = None      # purpose="directory" 時必填
+    # T16c:purpose="silent" 時,登入完成要回到的窗內路徑。🔴 只在**開交易時**由伺服器取自請求路徑
+    #   (且必須在 `{base}/dock/` 底下);callback 不從網址讀任何轉址目的地 —— 不開放重導。
+    next_path: str | None = None
 
 
 # 名冊預覽的存活時間(T26):按下「寫入」前最多 10 分鐘;逾時要重新同步。

@@ -108,7 +108,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             settings=settings, oidc=oidc, store=store, clock=now
         ))
         router.include_router(build_inbox_router(settings=settings))
-        # T16a:人對人站內信的表單端點(開對話 / 回覆 / 隱藏);頁面是 T16c
+        # T16a / T16c:人對人站內信 —— 完整頁 `/t/…` 與浮動窗 `/dock/…`(同一組處理函式)
         router.include_router(build_direct_router(settings=settings))
         router.include_router(build_announcements_router())
         router.include_router(build_publish_page_router(settings=settings))
@@ -176,15 +176,22 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
            ⚠ 日後要加腳本,必須同時在此加 `script-src 'nonce-...'`
            並在那個 `<script>` 上帶 nonce;不加的話腳本會被靜默擋掉。
 
-        ⚠ `frame-ancestors 'none'` 表示**不可被嵌入 iframe**。現行設計是
-           入口頁「連結」到本服務而非嵌入(T12 只加鈴鐺);若日後改為嵌入,
-           這裡必須改成允許入口來源,否則 iframe 會是一片空白**而零錯誤訊息**。
+        ⚠ `frame-ancestors 'none'` 表示**不可被嵌入 iframe**。
+        🔴 T16c 起**唯一的例外是浮動訊息窗** `{base}/dock/`(含結尾斜線)底下:`'self'`,
+           讓同一個 hostname 底下的各 App 嵌得進來(M6 計畫書 §3.4 ①)。後台、公告發布、
+           角色管理、完整頁一律維持 `'none'`。判斷只寫在 `silent_login.is_dock_path` 一處;
+           守門 `tests/test_dock.py` 列舉全部 HTML 路由。
+           ⚠ `'self'` 擋得住別的網站,擋不住同站:同 origin 上任一 App 被 XSS,本來就能以本人身分
+             操作收件匣 —— 窗不增加也不減少這個風險(計畫書 §7「同源共居」)。
         """
         import secrets
+
+        from app.silent_login import is_dock_path
 
         nonce = secrets.token_urlsafe(16)
         request.state.csp_nonce = nonce
         response = await call_next(request)
+        ancestors = "'self'" if is_dock_path(request.url.path, settings.base_path) else "'none'"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             f"style-src 'self' 'nonce-{nonce}'; "
@@ -192,7 +199,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             "font-src 'self'; "
             "connect-src 'self'; "
             "form-action 'self'; "
-            "frame-ancestors 'none'; "
+            f"frame-ancestors {ancestors}; "
             "base-uri 'none'"
         )
         # 這兩個不屬於 CSP,但缺了同樣沒有症狀
@@ -287,8 +294,12 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         if key not in _ERROR_TEXT:
             key = _STATUS_FALLBACK.get(status, key)
         title, text = _ERROR_TEXT.get(key, ("發生錯誤", "請稍後再試,或回收件匣。"))
+        # T16c:窗內的錯誤用窗的版面 —— `error.html` 會在窗內算出整套導覽列(登出、後台),而窗內不得有那些入口
+        from app.silent_login import is_dock_path
+
+        name = "dock/error.html" if is_dock_path(request.url.path, settings.base_path) else "error.html"
         return _error_templates.TemplateResponse(
-            request=request, name="error.html", status_code=status,
+            request=request, name=name, status_code=status,
             context={"base_path": settings.base_path, "code": code, "status": status,
                      "title": title, "text": text, "kind": key,
                      "login_url": f"{settings.base_path}/oidc/login"},
@@ -331,6 +342,20 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         #    `/inbox/api/v1/…` —— 所以服務呼叫方永遠走下面的 JSON 分支並拿到標頭。
         #    ⚠ 只留任一邊都不會有測試以外的症狀:少了上半,真人看到裸 JSON;
         #      少了下半,來源系統的 SDK 拿不到 `WWW-Authenticate` 而無從判斷該重取 token。
+        # T16c:窗(`/inbox/dock/`)沒有 session —— GET 且不在安靜期 → 靜默登入一次;
+        #   其他(POST、安靜期內)→ 窗內「請先登入」(徽章:留白)。🔴 不看 Accept:窗只會被瀏覽器載入,
+        #   而這一步決定的是「要不要把帳密表單帶進 iframe」—— 答案永遠是不要(`prompt=none`)。
+        from app import silent_login
+
+        if exc.status_code == 401 and silent_login.is_dock_path(request.url.path, settings.base_path):
+            if request.method == "GET" and not silent_login.is_quiet(request):
+                return silent_login.start(request, base_path=settings.base_path)
+            if request.url.path == f"{silent_login.dock_prefix(settings.base_path)}badge":
+                return _error_templates.TemplateResponse(
+                    request=request, name="dock/badge.html", status_code=401,
+                    context={"base_path": settings.base_path, "count": 0},
+                    headers={"Cache-Control": "no-store"})
+            return _error_page(request, 401, exc.code)
         # T19:登入流程本身的失敗一律「登入沒有完成」+ 重新登入(畫面只顯示代碼)。
         if isinstance(exc, LoginFailed) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code, text_key="login_failed")

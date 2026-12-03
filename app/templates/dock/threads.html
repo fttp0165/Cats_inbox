@@ -1,0 +1,10 @@
+{# 窗:對話列表(T16c)。內容與完整頁同一份 `partials/thread_list.html`。 #}
+{% extends "layout/dock.html" %}
+{% block title %}對話{% endblock %}
+{% block head_actions %}
+  {% if can_send %}<a class="dock-link" href="{{ new_action }}">{{ icons.icon("edit", 14) }}寫信</a>{% endif %}
+  <a class="dock-link" href="{{ full_list_href }}" target="_top">在完整頁面開啟</a>
+{% endblock %}
+{% block content %}
+  {% include "partials/thread_list.html" %}
+{% endblock %}

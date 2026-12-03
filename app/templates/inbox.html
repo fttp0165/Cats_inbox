@@ -124,6 +124,10 @@
                   <button type="submit" class="btn-quiet">{{ icons.icon("check", 14) }}標為已讀</button>
                 </form>
               {% endif %}
+              {# T16c:私訊連到它的對話串(回覆在那裡;收件匣只顯示單則) #}
+              {% if m.category == 'direct' and m.thread_id %}
+                <a class="btn-go" href="{{ base_path }}/t/{{ m.thread_id }}">開啟對話{{ icons.icon("arrow", 15) }}</a>
+              {% endif %}
               {% if m.action_url %}
                 {# action_url 已在**寫入側與輸出側各驗一次**同站白名單(T10);此處不組字串、不用 |safe #}
                 <a class="btn-go" href="{{ m.action_url }}">前往處理{{ icons.icon("arrow", 15) }}</a>

@@ -225,10 +225,11 @@ def list_messages(
     return list(session.scalars(stmt))
 
 
-def count_unread(session: Session, *, recipient_sub: str) -> int:
+def count_unread(session: Session, *, recipient_sub: str, exclude_category: str | None = None) -> int:
     """數某人的未讀訊息。
 
-    參數: recipient_sub — **必填**,來自 token 的 `sub`
+    參數: recipient_sub — **必填**,來自 token 的 `sub`;
+          exclude_category — T16c 對話列表的「通知 N 則未讀」傳 `direct`(私訊未讀已列在各串上,不重算)
     回傳: int
     副作用: 無(只讀)
 
@@ -242,7 +243,20 @@ def count_unread(session: Session, *, recipient_sub: str) -> int:
         .select_from(Message)
         .where(Message.recipient_sub == recipient_sub, Message.is_read.is_(False))
     )
+    if exclude_category:
+        stmt = stmt.where(Message.category != exclude_category)
     return int(session.scalar(stmt) or 0)
+
+
+def count_unread_announcements(session: Session, *, user_sub: str) -> int:
+    """數某人**目前有效且還沒讀**的公告(T16c 徽章與「通知 N 則未讀」)。
+
+    回傳: int
+    副作用: 無(只讀)
+    🔴 公告算進未讀數(M6 計畫書 §3.4 ④):不算的話,發出去的公告在每個 App 的窗上都零信號。
+    ⚠ 沿用 `list_active_announcements` 的「有效」判定,不另寫一套 —— 兩套遲早漂移。
+    """
+    return sum(1 for _a, read in list_active_announcements(session, user_sub=user_sub) if not read)
 
 
 def mark_message_read(session: Session, *, message_id, recipient_sub: str) -> Message | None:

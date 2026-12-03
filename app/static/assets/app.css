@@ -330,6 +330,71 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .audit-people dd { margin: 0; word-break: break-all; }
 .audit-reason, .audit-criteria { min-width: 12rem; word-break: break-word; font-size: .9rem; }
 
+/* ── T16c:對話(完整頁與窗共用)────────────────────────────────────── */
+.page-crumb { margin: 0 0 .25rem; font-size: .85rem; }
+.page-crumb a { color: var(--ink-soft); text-decoration: none; }
+.page-crumb .ico { transform: scaleX(-1); }
+.notify-row {
+  display: flex; align-items: center; gap: .5rem; padding: .6rem .85rem; margin-bottom: .9rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  color: var(--ink-soft); text-decoration: none;
+}
+.notify-row.has-unread { border-color: #c7d8f5; color: var(--ink); }
+.notify-row:hover { background: var(--brand-soft); }
+.notify-none { color: var(--muted); font-size: .85rem; }
+.notify-go { margin-left: auto; font-size: .85rem; color: var(--brand-ink); display: inline-flex; align-items: center; gap: .2rem; }
+.thread-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.thread-row {
+  display: grid; grid-template-columns: 1fr auto; gap: .15rem .75rem; padding: .7rem .9rem;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  color: var(--ink); text-decoration: none;
+}
+.thread-row:hover { box-shadow: var(--shadow); }
+.thread-row.is-unread { border-left: 4px solid var(--brand); }
+.thread-peer { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row.is-unread .thread-peer { color: var(--brand-ink); }
+.thread-time { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.thread-preview { color: var(--ink-soft); font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-unread { justify-self: end; }
+.conversation { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .6rem; }
+.bubble {
+  max-width: 85%; padding: .55rem .8rem; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--line);
+}
+.bubble.is-mine { align-self: flex-end; background: var(--brand-soft); border-color: #c7d8f5; }
+.bubble-meta { display: flex; gap: .6rem; font-size: .78rem; color: var(--muted); margin-bottom: .2rem; }
+.bubble-who { font-weight: 600; color: var(--ink-soft); }
+.bubble-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation-refresh { margin: .75rem 0; }
+.reply-form { margin-top: .5rem; }
+.reply-notice { margin: .4rem 0 0; font-size: .8rem; color: var(--ink-soft); display: flex; gap: .35rem; align-items: flex-start; }
+
+/* ── T16c:浮動窗**自己**的文件(iframe 內);嵌入端主頁面用的是 assets/dock.css ─────── */
+.dock-body { margin: 0; background: var(--bg); color: var(--ink); font-size: .92rem; }
+.dock-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: .5rem;
+  padding: .55rem .75rem; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.dock-title, .dock-back { display: inline-flex; align-items: center; gap: .35rem; font-weight: 600; color: var(--ink); text-decoration: none; min-width: 0; }
+.dock-back .ico { transform: scaleX(-1); }
+.dock-peer { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-total { margin-left: .4rem; font-weight: 500; font-size: .8rem; color: var(--brand-ink); }
+.dock-head-actions { margin-left: auto; display: inline-flex; gap: .6rem; white-space: nowrap; }
+.dock-link { font-size: .8rem; color: var(--brand-ink); text-decoration: none; display: inline-flex; align-items: center; gap: .2rem; }
+.dock-main { padding: .75rem; }
+.dock-main .form-card { padding: .85rem; }
+.dock-main .bubble { max-width: 92%; }
+.dock-error { text-align: center; padding: 1.25rem .5rem; }
+.dock-error-title { font-weight: 600; display: inline-flex; gap: .35rem; align-items: center; }
+.dock-error-code { margin: .9rem 0 0; font-size: .75rem; color: var(--muted); }
+/* 徽章頁:透明背景,只有一個數字(嵌入端 iframe 約 20px 高) */
+.dock-badge-body { background: transparent; overflow: hidden; }
+.badge-num {
+  display: inline-block; min-width: 1.25rem; padding: 0 .35rem; border-radius: 999px;
+  background: var(--red); color: #fff; font: 600 12px/18px system-ui, sans-serif; text-align: center;
+}
+.badge-num:empty { display: none; }
+
 @media (max-width: 575.98px) {
   .app-main { padding-top: 1.25rem; }
   .page-title { font-size: 1.35rem; }

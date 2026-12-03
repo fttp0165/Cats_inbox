@@ -27,9 +27,13 @@ from app.oidc import (
     log_event,
     new_code_verifier,
 )
+from app import silent_login
 from app.session import (
+    QUIET_COOKIE,
     REFRESH_MARGIN_SECONDS,
     SESSION_COOKIE,
+    SILENT_STATE_PREFIX,
+    SILENT_TX_COOKIE,
     TX_COOKIE,
     TX_TTL_SECONDS,
     PendingLogin,
@@ -235,6 +239,9 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         回傳: 302 到依角色決定的落地頁(T18,見 `_landing_path`)
         副作用: 建立 session、設 session cookie、刪交易 cookie
         """
+        if state and state.startswith(SILENT_STATE_PREFIX):
+            # T16c:浮動窗的靜默登入。🔴 這條路上**一律轉址回窗內**,不算繪錯誤頁(見 `_silent_callback`)
+            return _silent_callback(request, code=code, state=state, error=error)
         if error:
             # IdP 明確回錯(使用者按取消、consent 被拒)——不是我方的錯,別當 500
             log_event("oidc_callback_idp_error", error=error)
@@ -284,6 +291,51 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         resp = RedirectResponse(_landing_path(settings.base_path, roles), status_code=302)
         resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
         resp.delete_cookie(TX_COOKIE, path=cookie_kwargs["path"])
+        return resp
+
+    # ── T16c:浮動窗的靜默登入(後半)─────────────────────────────────
+    def _silent_callback(request: Request, *, code: str | None, state: str, error: str | None):
+        """靜默登入(`prompt=none`)回來之後。前半在 `app/silent_login.py::start`。
+
+        回傳: 302 —— 成功回交易裡存的窗內路徑;**任何**失敗回同一個路徑(沒有交易時回窗的根)並種安靜 cookie
+        副作用: 成功時建 session(首登建號照常,與一般登入同一個 `_session_from_tokens`)
+        🔴 不 raise、不算繪錯誤頁:callback 的 CSP 是 `frame-ancestors 'none'`,在 iframe 裡算繪
+           = 一片空白;轉址回 `/inbox/dock/…` 才看得到「請先登入」。
+        🔴 目的地只取自**伺服器端的交易**,不取自網址(`?next=` 一律不讀)。
+        ⚠ 失敗不分原因(IdP 說沒登入、交易過期、state 不符、換 token 失敗):對窗來說都是
+          「現在沒辦法登入」,差別只進 log。
+        """
+        pending = store.take_login(store.unseal(request.cookies.get(SILENT_TX_COOKIE)))
+        ok = (pending is not None and pending.purpose == "silent"
+              and secrets.compare_digest(state, pending.state))
+        target = pending.next_path if ok and pending.next_path else silent_login.dock_prefix(settings.base_path)
+        if not silent_login.is_dock_path(target, settings.base_path):
+            target = silent_login.dock_prefix(settings.base_path)   # 防呆:不可能發生,發生了也不轉去別處
+
+        def give_up():
+            return silent_login.give_up(target, store=store, base_path=settings.base_path)
+
+        if error:
+            # IdP 的固定代碼(`login_required` / `interaction_required` …),不是使用者輸入
+            log_event("oidc_callback_idp_error", error=error, via="silent")
+            return give_up()
+        if not ok:
+            log_event("oidc_state_mismatch", via="silent")
+            return give_up()
+        if not code:
+            return give_up()
+        try:
+            tokens = oidc.exchange_code(code=code, code_verifier=pending.code_verifier)
+            data = _session_from_tokens(tokens, nonce=pending.nonce)
+        except OidcError as exc:
+            log_event("oidc_callback_failed", error=exc.code, via="silent")
+            return give_up()
+        key = store.create(data)
+        log_event("oidc_login_ok", sub=data.sub, via="silent")
+        resp = RedirectResponse(target, status_code=302)
+        resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
+        resp.delete_cookie(SILENT_TX_COOKIE, path=cookie_kwargs["path"])
+        resp.delete_cookie(QUIET_COOKIE, path=silent_login.dock_prefix(settings.base_path))
         return resp
 
     # ── T26:名冊同步(step-up)─────────────────────────────────────

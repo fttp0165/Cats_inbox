@@ -273,16 +273,20 @@ class OidcClient:
         base = self._s.public_base_url.rstrip("/")
         return f"{base}{self._s.base_path}/oidc/callback/"
 
-    def authorization_url(self, *, state: str, nonce: str, code_challenge: str, scope: str = "openid") -> str:
+    def authorization_url(self, *, state: str, nonce: str, code_challenge: str, scope: str = "openid",
+                          prompt: str | None = None) -> str:
         """組出要把瀏覽器導去的授權端點 URL。
 
         參數: state / nonce — 一次性隨機值;code_challenge — S256 challenge;
               scope — 預設 `openid`;**只有** T26 的名冊同步 step-up 傳 `openid directory:read`
               (🔴 一般登入不得帶:`directory:read` 的 audience mapper 會讓每一張登入 token 都讀得到全公司名冊)
+              prompt — **只有** T16c 浮動窗的靜默登入傳 `none`:IdP 只會轉址回來(成功或
+              `login_required`),不會算繪帳密表單 —— 那個表單絕不能出現在別人頁面上的 iframe 裡
         回傳: 完整 URL(對外位址)
         副作用: 可能觸發一次 discovery
         """
         endpoint = self._to_external(self.discovery()["authorization_endpoint"])
+        extra = {"prompt": prompt} if prompt else {}
         query = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -296,6 +300,7 @@ class OidcClient:
                 "nonce": nonce,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
+                **extra,
             }
         )
         return f"{endpoint}?{query}"

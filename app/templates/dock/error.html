@@ -1,0 +1,22 @@
+{# 窗內的錯誤頁與「請先登入」(T16c)。由 `app/main.py` 對 `/inbox/dock/` 底下的錯誤算繪。
+   🔴 不用 `error.html`:它 extends 完整版面,會在窗內算出導覽列(登出、後台)。文案同一套(`_ERROR_TEXT`)。
+   🔴 401:登入連結 `target="_top"` —— 登入畫面絕不出現在 iframe 裡(計畫書 §3.4 ③)。 #}
+{% extends "layout/dock.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block head_actions %}
+  <a class="dock-link" href="{{ base_path }}/" target="_top">在完整頁面開啟</a>
+{% endblock %}
+{% block content %}
+  <div class="dock-error">
+    <p class="dock-error-title">{{ icons.icon("lock" if status in (401, 403) else "info", 18) }}{{ title }}</p>
+    <p>{{ text }}</p>
+    {% if status == 401 %}
+      <a class="btn btn-brand btn-sm" href="{{ login_url }}" target="_top">{{ icons.icon("login", 15) }} 登入</a>
+    {% elif code == "forbidden" %}
+      <a class="btn btn-brand btn-sm" href="{{ base_path }}/pending" target="_top">查看我的權限與識別碼</a>
+    {% else %}
+      <a class="btn btn-outline-secondary btn-sm" href="{{ list_href or (base_path ~ '/dock/') }}">回對話列表</a>
+    {% endif %}
+    <p class="dock-error-code">錯誤代碼:<code>{{ status }} {{ code }}</code></p>
+  </div>
+{% endblock %}

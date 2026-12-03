@@ -1,0 +1,37 @@
+{# 浮動訊息窗的版面(T16c;M6 計畫書 v1.3 §3.4)。`app/templates/dock/` 底下每一頁一律 extends 這裡。
+
+   🔴 這一頁會被**嵌在別的 App 的頁面上**(`/inbox/dock/*` 的 CSP 是 `frame-ancestors 'self'`)。所以:
+      ① **沒有**導覽列、頁尾、更新說明對話框 —— 窗內不得出現登出、後台、公告發布的入口(驗收 13);
+      ② 離開窗的連結(在完整頁面開啟、收件匣、登入)一律 `target="_top"`:完整頁 `frame-ancestors 'none'`,
+         在窗裡打開是一片空白而零錯誤訊息;
+      ③ 零 `<script>`、不用 `style=` 屬性(與 base.html 同一套嚴格 CSP);樣式在同源 app.css 的 `.dock-` 區塊。
+   ⚠ 這裡的 CSS 只作用在窗**自己**的文件;給嵌入端主頁面用的是 `assets/dock.css`(另一個檔,選擇器以 `.inbox-dock` 開頭)。 #}
+{% import "layout/icons.html" as icons %}
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}站內信{% endblock %} — 站內信</title>
+  <link rel="stylesheet" href="{{ base_path }}/assets/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="{{ base_path }}/assets/app.css">
+  <style nonce="{{ request.state.csp_nonce }}">
+    :root { color-scheme: light; }
+  </style>
+</head>
+<body class="dock-body {% block body_class %}{% endblock %}">
+{% block body %}
+  <header class="dock-head">
+    {% block head %}
+      <span class="dock-title">{{ icons.icon("mail", 16) }}站內信{% if unread_total is defined and unread_total %}<span class="dock-total" data-unread-total="{{ unread_total }}">{{ unread_total }} 則未讀</span>{% endif %}</span>
+    {% endblock %}
+    <span class="dock-head-actions">
+      {% block head_actions %}{% endblock %}
+    </span>
+  </header>
+  <main class="dock-main">
+    {% block content %}{% endblock %}
+  </main>
+{% endblock %}
+</body>
+</html>
