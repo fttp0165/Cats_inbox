@@ -52,6 +52,7 @@ TARGETS = [
     ROOT / "docs" / "來源接入指南.md",
     ROOT / "docs" / "plans" / "優化計畫書.md",
     ROOT / "docs" / "plans" / "管理員所有人列表計畫書.md",
+    ROOT / "docs" / "plans" / "人對人站內信計畫書.md",
     ROOT / "README.md",
 ]
 

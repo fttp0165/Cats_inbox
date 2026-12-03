@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 620" width="960" height="620" role="img" aria-labelledby="t d" font-family="-apple-system,'Segoe UI','Noto Sans TC','Microsoft JhengHei','PingFang TC',sans-serif">
+  <title id="t">cats-inbox 浮動訊息窗(M6)</title>
+  <desc id="d">上半部是浮動窗的三種狀態:收合的訊息膠囊、展開的對話列表、單一對話。下半部是請求路徑:任一 App 的主頁面以 details 包住兩個 iframe,經 gateway 的 /inbox/dock/ 到 cats-inbox,沒有 session 時以 prompt=none 向 Keycloak 靜默登入。</desc>
+  <rect x="0" y="0" width="960" height="620" fill="#ffffff"/>
+  <text x="32" y="40" font-size="22" font-weight="700" fill="#1f2328">浮動訊息窗(M6 · A 案:同源 iframe,主頁面零 JS)</text>
+  <text x="32" y="64" font-size="13" fill="#57606a">上:三種狀態。下:請求路徑。紅字 = 不照做就會「一片空白而沒有錯誤訊息」或洩漏的地方。</text>
+
+  <!-- 狀態 1:收合 -->
+  <rect x="32" y="84" width="280" height="272" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="48" y="108" font-size="14" font-weight="700" fill="#1f2328">① 收合(預設)</text>
+  <text x="48" y="128" font-size="12" fill="#57606a">任一 App 的頁面右下角</text>
+  <rect x="48" y="140" width="248" height="150" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="60" y="164" font-size="12" fill="#8c959f">(主頁面內容)</text>
+  <rect x="150" y="262" width="136" height="28" rx="14" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="166" y="281" font-size="13" fill="#1f2328">訊息</text>
+  <circle cx="262" cy="276" r="10" fill="#cf222e"/>
+  <text x="258" y="281" font-size="12" font-weight="700" fill="#ffffff">3</text>
+  <text x="48" y="312" font-size="12" fill="#1f2328">數字 = 小 iframe <tspan font-family="monospace">/inbox/dock/badge</tspan></text>
+  <text x="48" y="330" font-size="12" fill="#57606a">每次換頁載一次,不輪詢;面板不載入</text>
+
+  <!-- 狀態 2:展開 -->
+  <rect x="340" y="84" width="280" height="272" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="356" y="108" font-size="14" font-weight="700" fill="#1f2328">② 展開:對話列表</text>
+  <text x="356" y="128" font-size="12" fill="#57606a">點膠囊 → 才載入 <tspan font-family="monospace">/inbox/dock/</tspan></text>
+  <rect x="356" y="140" width="248" height="190" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="368" y="162" font-size="13" font-weight="700" fill="#1f2328">訊息</text>
+  <text x="520" y="162" font-size="12" fill="#0969da">＋ 新對話</text>
+  <line x1="356" y1="172" x2="604" y2="172" stroke="#d0d7de"/>
+  <g font-size="12" fill="#1f2328">
+    <circle cx="378" cy="192" r="11" fill="#ddf4ff" stroke="#0969da"/><text x="373" y="196" fill="#0969da">王</text>
+    <text x="396" y="190">wang01 · 王小明 Ming</text><text x="396" y="205" fill="#57606a">明天的測試排程…</text>
+    <circle cx="378" cy="232" r="11" fill="#ddf4ff" stroke="#0969da"/><text x="373" y="236" fill="#0969da">林</text>
+    <text x="396" y="230">lin22 · 林雅婷 Ya-Ting</text><text x="396" y="245" fill="#57606a">收到,謝謝</text>
+    <text x="368" y="276" fill="#0969da">通知 2 則未讀 ›</text>
+    <text x="368" y="300" fill="#57606a">檢查新訊息 · 在完整頁面開啟 ↗</text>
+  </g>
+  <text x="356" y="348" font-size="11" fill="#57606a">沒有大頭照:姓名首字圓圈;帳號一律並列</text>
+
+  <!-- 狀態 3:對話 -->
+  <rect x="648" y="84" width="280" height="272" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="664" y="108" font-size="14" font-weight="700" fill="#1f2328">③ 單一對話</text>
+  <text x="664" y="128" font-size="12" fill="#57606a"><tspan font-family="monospace">/inbox/dock/t/對話串id</tspan></text>
+  <rect x="664" y="140" width="248" height="190" rx="6" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="676" y="162" font-size="13" font-weight="700" fill="#1f2328">‹ wang01 · 王小明 Ming</text>
+  <line x1="664" y1="172" x2="912" y2="172" stroke="#d0d7de"/>
+  <rect x="676" y="182" width="150" height="26" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="686" y="200" font-size="12" fill="#1f2328">明天的測試排程?</text>
+  <rect x="770" y="216" width="130" height="26" rx="10" fill="#ddf4ff" stroke="#0969da"/>
+  <text x="780" y="234" font-size="12" fill="#1f2328">下午兩點,3 號室</text>
+  <rect x="676" y="276" width="170" height="40" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="684" y="300" font-size="11" fill="#8c959f">輸入訊息(純文字)</text>
+  <rect x="852" y="284" width="48" height="26" rx="6" fill="#0969da"/>
+  <text x="864" y="302" font-size="12" fill="#ffffff">送出</text>
+  <text x="664" y="348" font-size="11" fill="#57606a">表單 POST + CSRF → 303;不自動更新</text>
+
+  <!-- 請求路徑 -->
+  <text x="32" y="384" font-size="16" font-weight="700" fill="#1f2328">請求路徑(全部同一個 origin:catsapp.sporton.com.tw)</text>
+
+  <rect x="32" y="400" width="200" height="120" rx="10" fill="#ffffff" stroke="#1f2328"/>
+  <text x="48" y="424" font-size="14" font-weight="700" fill="#1f2328">任一 App 的主頁面</text>
+  <text x="48" y="444" font-size="12" fill="#1f2328">嵌入碼約 6 行 HTML</text>
+  <text x="48" y="462" font-size="12" fill="#1f2328">&lt;details&gt; + 兩個 iframe</text>
+  <text x="48" y="480" font-size="12" fill="#1f2328">+ /inbox/assets/dock.css</text>
+  <text x="48" y="500" font-size="12" fill="#cf222e">CSP 要允許 frame-src 'self'</text>
+
+  <rect x="290" y="400" width="200" height="120" rx="10" fill="#ffffff" stroke="#1f2328"/>
+  <text x="306" y="424" font-size="14" font-weight="700" fill="#1f2328">portal-gateway</text>
+  <text x="306" y="444" font-size="12" fill="#1f2328">location /inbox/dock/</text>
+  <text x="306" y="462" font-size="12" fill="#1f2328">X-Frame-Options SAMEORIGIN</text>
+  <text x="306" y="480" font-size="12" fill="#cf222e">server 層是 DENY → 不改</text>
+  <text x="306" y="498" font-size="12" fill="#cf222e">則 iframe 一片空白</text>
+
+  <rect x="548" y="400" width="200" height="120" rx="10" fill="#ffffff" stroke="#1f2328"/>
+  <text x="564" y="424" font-size="14" font-weight="700" fill="#1f2328">cats-inbox</text>
+  <text x="564" y="444" font-size="12" fill="#1f2328">只有 /inbox/dock/* 是</text>
+  <text x="564" y="462" font-size="12" fill="#1f2328">frame-ancestors 'self'</text>
+  <text x="564" y="480" font-size="12" fill="#1f2328">其餘頁面維持 'none'</text>
+  <text x="564" y="498" font-size="12" fill="#1f2328">自己的 session 與 CSRF</text>
+
+  <rect x="806" y="400" width="122" height="120" rx="10" fill="#ffffff" stroke="#1f2328"/>
+  <text x="820" y="424" font-size="14" font-weight="700" fill="#1f2328">Keycloak</text>
+  <text x="820" y="444" font-size="12" fill="#1f2328">prompt=none</text>
+  <text x="820" y="462" font-size="12" fill="#1f2328">靜默登入</text>
+  <text x="820" y="482" font-size="12" fill="#cf222e">登入畫面絕不</text>
+  <text x="820" y="500" font-size="12" fill="#cf222e">出現在 iframe 裡</text>
+
+  <g stroke="#57606a" stroke-width="1.5" fill="none">
+    <line x1="232" y1="460" x2="286" y2="460"/><polyline points="280,455 286,460 280,465"/>
+    <line x1="490" y1="460" x2="544" y2="460"/><polyline points="538,455 544,460 538,465"/>
+    <line x1="748" y1="460" x2="802" y2="460"/><polyline points="796,455 802,460 796,465"/>
+  </g>
+
+  <rect x="32" y="540" width="896" height="60" rx="10" fill="#fff8c5" stroke="#d4a72c"/>
+  <text x="48" y="564" font-size="13" fill="#1f2328">沒有 inbox session → 徽章以 prompt=none 靜默登入一次;失敗(SSO 已登出)就留白,5 分鐘內不再試。</text>
+  <text x="48" y="586" font-size="13" fill="#1f2328">面板失敗 → 顯示「請先登入」,連結以 target=_top 開在整頁。不輪詢:閒置登出照常生效(優化計畫書 §5.3 ①)。</text>
+</svg>
