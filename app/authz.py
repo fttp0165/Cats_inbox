@@ -114,4 +114,7 @@ def require_capability(capability: str):
             raise Forbidden(capability)
         return sub, roles
 
+    # T16d:讓測試能列舉「哪一支路由要哪一個能力」(`tests/test_abuse_controls.py`)。
+    #   只是標記,不改行為;列舉式反向測試靠它涵蓋每一支新路由,不靠人記得補一支測試。
+    _guard.capability = capability
     return _guard

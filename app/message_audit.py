@@ -22,7 +22,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.direct import _INVISIBLE, _like_escape, strip_invisible, validate_query
+from app.direct import _INVISIBLE, RateLimited, _like_escape, strip_invisible, validate_query
 from app.models import (
     AUDIT_REASON_MAX,
     CATEGORY_DIRECT,
@@ -40,6 +40,8 @@ REASON_MIN = 10
 REASON_MAX = AUDIT_REASON_MAX
 PERSON_MAX = 128             # 寄件人 / 收件人欄位(帳號或 sub)
 AUDIT_LIST_LIMIT = 200       # 稽核檢視最多列幾筆
+QUERIES_PER_HOUR = 30        # T16d:每位管理員滾動一小時內**成功的**查詢次數上限
+QUERY_WINDOW = timedelta(hours=1)
 CATEGORIES = {"all": "全部", CATEGORY_SYSTEM: "系統通知", CATEGORY_DIRECT: "私訊"}
 
 # 🔴 期間以**台北日期**解讀(與公告表單、畫面時間一致);台灣無日光節約,固定 +08:00(同 templating.TAIPEI)
@@ -180,13 +182,39 @@ def record_query(session: Session, *, actor_sub: str, c: Criteria, sender_sub, r
     return row
 
 
+def check_query_rate(session: Session, *, actor_sub: str) -> None:
+    """T16d:這位管理員近一小時**成功的**查詢已達 `QUERIES_PER_HOUR` → 429。
+
+    錯誤: RateLimited(429);寫一行 log `rate_limited`(`sub` + `reason="message_queries"`)
+    副作用: 讀稽核表(計數)
+
+    為什麼要有上限:這是本專案唯一能讀別人私訊的路徑。事由與稽核管的是「事後查得到」;
+    上限管的是「一個被盜用的管理員 session 在一小時內倒出大量私訊」(30 次 × 50 則)。
+    為什麼數稽核表:稽核列本來就逐次寫 —— 不必另開計數表,重啟也不歸零;
+    被拒的查詢(400 / 429)沒有稽核列,所以**不佔額度**(與寄信額度 T16a 同一個規則)。
+    ⚠ 是對 A.3 例外的**收緊**;計畫書 §3.7 v1.5 回寫。
+    """
+    since = datetime.now(timezone.utc) - QUERY_WINDOW
+    # ⚠ 寫成 `func.count(MessageQueryAudit.id)` 而不是 `.select_from(MessageQueryAudit)`:
+    #   源碼守門(`test_no_code_path_updates_or_deletes_the_audit_table`)只准這張表以欄位或 `select()` 的第一個參數出現
+    done = session.scalar(
+        select(func.count(MessageQueryAudit.id))
+        .where(MessageQueryAudit.actor_sub == actor_sub, MessageQueryAudit.queried_at >= since))
+    if done >= QUERIES_PER_HOUR:
+        # 🔴 只記 sub 與固定代碼;條件、事由不進 log(A.3 例外條件 ②)
+        log_event("rate_limited", sub=actor_sub, reason="message_queries")
+        raise RateLimited("查詢太頻繁(每小時最多 30 次),請稍後再試", text_key="query_rate_limited")
+
+
 def search_and_record(session: Session, *, actor_sub: str, c: Criteria) -> tuple[list[dict], bool]:
     """查詢 + 寫稽核(同一個交易)。
 
     回傳: (results, more) —— results 新到舊、最多 50 則;more=True 表示還有更多(請縮小條件)
     副作用: INSERT 一列稽核;log `messages_queried`(sub + 筆數)
-    錯誤: 400 `unknown_person`(寄件人 / 收件人換算不到)—— 此時**不查、不寫稽核**
+    錯誤: 429 `rate_limited`(近一小時已滿 30 次,T16d)→ 400 `unknown_person`(寄件人 / 收件人換算不到)
+          —— 兩者都**不查、不寫稽核**
     """
+    check_query_rate(session, actor_sub=actor_sub)
     sender_sub = resolve_person(session, c.sender_raw)
     recipient_sub = resolve_person(session, c.recipient_raw)
     start, end = _bounds(c)

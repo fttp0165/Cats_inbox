@@ -60,10 +60,16 @@ class RecipientNotAvailable(BadRequest):
 
 
 class RateLimited(OidcError):
-    """寄太快 → **429 `rate_limited`**(五條件 3)。"""
+    """太頻繁 → **429 `rate_limited`**(五條件 3;T16d 起訊息查詢也用)。
 
-    def __init__(self) -> None:
-        super().__init__(429, "rate_limited", "寄送太頻繁,請稍後再試")
+    參數: message — 給人看的那一句(預設是寄信的;訊息查詢傳自己的,不能讓管理員看到「寄送太頻繁」)
+          text_key — 錯誤頁文案的鍵(`app/main.py` 的 `_ERROR_TEXT`);None = 依錯誤代碼(寄信的文案)
+    ⚠ 錯誤代碼兩者都是 `rate_limited`(API 呼叫端只需要知道「太頻繁」);分開的是**給人看的文案**。
+    """
+
+    def __init__(self, message: str = "寄送太頻繁,請稍後再試", *, text_key: str | None = None) -> None:
+        super().__init__(429, "rate_limited", message)
+        self.text_key = text_key
 
 
 # ═══════════════════════════════════════════════════════════════════════

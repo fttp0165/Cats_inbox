@@ -272,6 +272,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "period_required": ("請填寫期間", "起、迄兩個日期都要填。這次沒有執行查詢,也沒有留下紀錄。"),
         "period_invalid": ("期間不正確", "日期格式應為 YYYY-MM-DD,且迄日不能早於起日。這次沒有執行查詢,也沒有留下紀錄。"),
         "period_too_long": ("期間太長", "期間最長 93 天(含頭含尾)。請分段查詢。這次沒有執行查詢,也沒有留下紀錄。"),
+        # T16d:查詢額度。代碼同為 `rate_limited`,文案不能沿用寄信的那一句
+        "query_rate_limited": ("查詢太頻繁", "每位管理員每小時最多查 30 次。這次沒有執行查詢,也沒有留下紀錄;請過一段時間再查。"),
         "unknown_person": ("查無此帳號", "平台名冊沒有這個帳號。已離開名冊的人請改填他的識別碼(sub)。這次沒有執行查詢,也沒有留下紀錄。"),
     }
     # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
@@ -362,8 +364,9 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
         # T26:502 = 平台名冊取不到(對瀏覽器同樣給頁面,寫明「沒有寫入任何資料」)。
         # T16a:429 = 人對人寄送額度用完(對瀏覽器同樣給頁面)。
+        # T16d:例外可帶 `text_key` 指定文案(訊息查詢的 429 與寄信的 429 代碼相同、文案不同)。
         if exc.status_code in (400, 401, 403, 404, 429, 502, 503) and _wants_html(request):
-            return _error_page(request, exc.status_code, exc.code)
+            return _error_page(request, exc.status_code, exc.code, text_key=getattr(exc, "text_key", None))
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers
         )
