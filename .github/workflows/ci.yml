@@ -93,8 +93,12 @@ jobs:
       #    pg_restore 失敗(ci 0a48fd1)。正式機在 `cats-inbox-pg` 容器裡跑,用戶端與 server 同版 ——
       #    CI 裝 15 版用戶端,照同一個條件測;測試會自動優先使用 /usr/lib/postgresql/15/bin。
       - name: install postgresql-client-15 (same major as the service)
+        # ⚠ runner 預設沒有 PostgreSQL 官方套件庫(PGDG)—— 直接裝會 `Unable to locate package`
+        #   (ci 1875edb 實測)。先用 postgresql-common 附的腳本加 PGDG,再裝 15 版用戶端。
         run: |
           sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y -qq postgresql-client-15
           /usr/lib/postgresql/15/bin/pg_dump --version
 
