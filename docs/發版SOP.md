@@ -1,8 +1,8 @@
 # cats-inbox 發版 SOP
 
 **建立日期:** 2026-08-25 17:05
-**最後更新:** 2026-12-03 09:22
-**版本:** v1.10
+**最後更新:** 2026-12-03 09:41
+**版本:** v1.11
 **適用範圍:** cats-inbox 的每一次發版(打 tag → 建映像 → VM 換版)
 **權威依據:** 憲法**第八條**(發版儀式)+ 平台紅線(不用 `latest`、不在正式機建置)
 
@@ -224,15 +224,43 @@ sudo docker exec portal-gateway nginx -s reload
 ⚠ 症狀為什麼難查:健康檢查刻意不查 DB,所以容器會正常啟動、`/inbox/health` 回 200、
 gateway 也套用成功 —— **第一個真人打開收件匣時才 500**(表不存在)。
 
-**① 先備份**(🔴 共通紅線:上線後動資料庫前必先備份;首次建表時庫是空的,
-但這一步的紀律不因「這次沒資料」而豁免):
+**① 先備份,再演練還原**(🔴 共通紅線:上線後動資料庫前必先備份;**T22 起用腳本,不再手動 `pg_dump` 到家目錄**。
+🔴 **演練沒有「一致」就不跑 migration** —— 沒演練過的備份等於沒有備份):
+
+腳本跟 compose 一樣**從該版的 tag 抓**(不在正式機 clone repo);`版本號` 換成這次要換上的版本(例 `0.1.5`):
 
 > 🖥️ **在哪執行:** Cats VM(ssh 進去)· 工作目錄 /opt/cats-inbox
 
 ```bash
-sudo docker exec cats-inbox-pg pg_dump -U cats_inbox cats_inbox \
-  > ~/inbox-before-$(date +%Y%m%d-%H%M).sql
+V=版本號
+sudo mkdir -p /opt/cats-inbox/ops
+for f in backup.sh restore-drill.sh; do
+  sudo curl -fsSL "https://raw.githubusercontent.com/fttp0165/Cats_inbox/v$V/ops/$f" -o "/opt/cats-inbox/ops/$f"
+done
+sudo chmod 700 /opt/cats-inbox/ops/*.sh
+sudo /opt/cats-inbox/ops/backup.sh
+sudo /opt/cats-inbox/ops/restore-drill.sh
 ```
+
+- `backup.sh` 成功時印 `✅ 備份完成:/opt/cats-inbox/backups/cats_inbox_<時間>.dump(… bytes,N 張表的資料…)`;
+  檔案權限 600、目錄 700,只保留最新 14 份。
+- `restore-drill.sh` 起一個一次性容器(與 compose 同一個 `postgres:15.8-alpine`、不接網路),還原後逐表比對列數,
+  結束一律刪掉容器;成功時印 `✅ 還原演練一致`。**不一致就停在這裡**:低峰時重跑兩支;仍不一致,不要跑 migration。
+- `V=版本號` 那一行要先改成實際版本 —— 照貼不改,`curl` 會 404 而**明顯失敗**(刻意用中文佔位,不用 `<…>`:
+  尖括號貼進 bash 會變成重導向,portal 憲法〈多資料夾工作線〉第 5 條記過)。
+
+**排程**(只需設一次;每天台北時間 03:17 備份一次,輸出附加到 log):
+
+> 🖥️ **在哪執行:** Cats VM(ssh 進去)· 工作目錄 /opt/cats-inbox
+> 📄 **編輯哪個檔:** /etc/cron.d/cats-inbox-backup(新建)
+
+```bash
+echo 'CRON_TZ=Asia/Taipei
+17 3 * * * root /opt/cats-inbox/ops/backup.sh >> /var/log/cats-inbox-backup.log 2>&1' | sudo tee /etc/cron.d/cats-inbox-backup
+sudo chmod 644 /etc/cron.d/cats-inbox-backup
+```
+
+⚠ 備份與正式庫在**同一台機器**上 —— 擋得住「改壞資料」,擋不住「磁碟壞掉」。異地複製列為後續(計畫書 S3)。
 
 **② 跑 migration**(顯式的一步,**不在容器啟動時自動跑** —— 見 Dockerfile 內註釋):
 
@@ -248,6 +276,23 @@ sudo docker exec cats-inbox-pg psql -U cats_inbox -d cats_inbox -c '\dt'
 # 期望看到:app_user / user_role / message / announcement / announcement_read
 #           + alembic_version
 ```
+
+**④ 退版(帶 migration 的版本出問題時)**(T22;RCB 實測):
+
+1. **先只換回上一版的映像** —— `0003` 這類「只加表」的 migration,舊程式不讀新表,**不需要 downgrade**:
+   照 §4 把 compose 的映像 tag 改回上一版、`pull`、`up -d`、gateway reload。資料不動。
+2. 只有資料本身被改壞時,才從備份還原(🔴 破壞性:會以備份**覆蓋**正式庫,動手前先再跑一次 `backup.sh` 留下現狀):
+
+> 🖥️ **在哪執行:** Cats VM(ssh 進去)· 工作目錄 /opt/cats-inbox
+
+```bash
+sudo /opt/cats-inbox/ops/backup.sh
+sudo docker compose -f /opt/cats-inbox/docker-compose.yml stop cats-inbox-api
+sudo docker exec -i cats-inbox-pg pg_restore -U cats_inbox -d cats_inbox --clean --if-exists --no-owner < 備份檔完整路徑
+sudo docker compose -f /opt/cats-inbox/docker-compose.yml start cats-inbox-api
+```
+
+⚠ `備份檔完整路徑` 換成 `/opt/cats-inbox/backups/` 底下要還原的那一份;`-i` 不能少(少了 pg_restore 讀到空輸入、**靜默什麼都沒做**,T11b 指令稿 v1.13 記過)。
 
 🔴 **沒有新 migration 的版本跳過本節。** 判斷方式:`alembic current` 的輸出
 已經等於 `alembic heads`。
@@ -294,6 +339,7 @@ sudo docker exec cats-inbox-api python3 tools/grant_admin.py --sub 貼sub
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.11 | 2026-12-03 | Benny | **§4.1 改用備份腳本與還原演練**(T22):①「先備份」由手動 `pg_dump` 到家目錄的明文 SQL 改為 `ops/backup.sh`(600、保留 14 份、驗可讀)+ `ops/restore-drill.sh`(一次性容器、逐表比對),**演練不一致不跑 migration**;新增排程(cron,台北 03:17)與 ④ 退版(只加表的 migration 換回舊映像即可;資料壞才從備份覆蓋) |
 | v1.10 | 2026-12-03 | Benny | **新增 §6「管理員被鎖在門外」**(T20):救回工具 `tools/grant_admin.py`(先 dry-run、對象須已存在、印出變更數);bootstrap 清單救不回被停用的 admin 的原因寫明 |
 | v1.9 | 2026-11-27 | Benny | **§2 補 D07 之後的兩條規矩**。①「要不要把發版基準併回」原標待決,Benny 2026-11-27 回「併」,兩條工作分支已併回預設分支 —— **預設值是對的,比提醒人改預設值可靠**(v1.8 的處置是「tag 一律由命令列指定 commit」,有效但仍靠人記得)。②🔴 **版本號相同不代表內容相同**:一致性檢查只比版本號,而同一個常數可以出現在好幾個 commit 上;整併後若頂端仍是 `0.1.4`,從 UI 發 `v0.1.4` 會**通過**檢查並建出帶 migration `0003` 的映像,而備好的說明寫「無 migration」。新增打 tag 之後的兩行驗證:`git rev-list -n1 <tag>` 對 commit、`git ls-tree <tag> alembic/versions/` 對 migration |
 | v1.8 | 2026-11-11 | Benny | **§5 第 7 項加嚴:tag 一律由命令列指定 commit**。`v0.1.3` 在 UI 上「手選 Target」的提醒下照樣落在預設分支,第二次證明那一格不能靠人記得 |
