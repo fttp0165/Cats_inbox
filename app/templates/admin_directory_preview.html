@@ -1,0 +1,78 @@
+{# 平台名冊同步的預覽頁(T26)。需 `admin` 能力;預覽只存在伺服器記憶體 10 分鐘、綁按下同步的那個人。
+
+   🔴 這一頁**還沒寫入任何資料**。按「寫入」(POST + CSRF)才落地;離開這一頁什麼都不會發生。
+   🔴 數字是全量;名單每一類最多列 50 位(全公司名冊可能上千人,這裡只是給人眼看一眼)。
+   🔴 姓名、帳號、部門來自平台名冊,**一律預設跳脫輸出**(`{{ }}`,不用 `|safe`)。
+   ⚠ 數字的 `<span data-kind="…">` 是測試抓的錨點(`tests/test_directory.py::_count`),改版面時保留。
+   ⚠ 樣式只能加 class;`style="…"` 屬性會被 CSP 擋掉(T10)。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}名冊同步預覽{% endblock %}
+{% block main_class %}page-wide{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">名冊同步預覽</h1>
+      <p class="page-sub">
+        <span class="pill pill-amber">尚未寫入</span>
+        <span>平台名冊 <span data-kind="total">{{ p.counts.total }}</span> 人</span>
+      </p>
+    </div>
+    <div class="head-actions">
+      <form method="post" action="{{ base_path }}/admin/directory/commit">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-sm btn-primary btn-ghost">{{ icons.icon("check", 15) }}寫入</button>
+      </form>
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/users">不寫入,回角色後台</a>
+    </div>
+  </header>
+
+  <div class="note note-quiet mb-3">
+    {{ icons.icon("info", 16) }}
+    <span>
+      這份預覽 10 分鐘內有效,只有你看得到。寫入時以帳號識別碼(sub)為鍵更新;
+      <strong>不刪任何人</strong>:平台上已停用的標「已停用」,名冊裡消失的標「已不在名冊」。
+      名冊只用於顯示與「先派角色」,不改變任何人現有的角色。
+    </span>
+  </div>
+
+  <div class="table-card mb-3">
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead><tr><th>類別</th><th>人數</th><th>說明</th></tr></thead>
+        <tbody>
+          <tr><td>新增</td><td><span data-kind="added">{{ p.counts.added }}</span></td><td>本服務名冊裡還沒有的人</td></tr>
+          <tr><td>資料異動</td><td><span data-kind="changed">{{ p.counts.changed }}</span></td><td>帳號、姓名、部門或狀態有變(含消失後又回到名冊)</td></tr>
+          <tr><td>從平台消失</td><td><span data-kind="gone">{{ p.counts.gone }}</span></td><td>上次在名冊、這次沒有;標「已不在名冊」,不刪</td></tr>
+          <tr><td>平台上已停用</td><td><span data-kind="disabled">{{ p.counts.disabled }}</span></td><td>這份名冊裡停用中的帳號;不能再被授角色</td></tr>
+          <tr><td>共用帳號</td><td><span data-kind="shared">{{ p.counts.shared }}</span></td><td>多人共用;不能拿 admin / announcer</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% for title, people in [("新增", p.added), ("資料異動(異動後的值)", p.changed), ("從平台消失", p.gone)] %}
+    {% if people %}
+    <h2 class="h6 mt-4">{{ title }}{% if people|length >= 50 %}(只列前 50 位){% endif %}</h2>
+    <div class="table-card mb-3">
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0">
+          <thead><tr><th>帳號</th><th>姓名</th><th>部門</th><th>sub</th></tr></thead>
+          <tbody>
+          {% for person in people %}
+            <tr>
+              <td>{{ person.username or '—' }}</td>
+              <td>{{ person.name_zh or '—' }}{% if person.name %}<span class="d-block small text-secondary">{{ person.name }}</span>{% endif %}</td>
+              <td>{{ person.org_label or '—' }}</td>
+              <td><code class="sub-code small">{{ person.sub }}</code></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+  {% endfor %}
+
+{% endblock %}

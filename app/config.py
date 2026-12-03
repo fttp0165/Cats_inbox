@@ -61,6 +61,11 @@ class Settings:
     #      但這是已知限制,不是沒想到——要「即時撤回」需一張設定表(另案)。
     auto_grant_reader: bool
 
+    # ── T26:平台名冊端點(契約 §11.10 使用者代辦)──
+    # 🔴 **只能由部署設定決定**,不接受任何 request 參數改寫(否則就是 SSRF:
+    #    拿管理員剛 step-up 換到、能讀全公司名冊的 token 去打任意網址)。
+    directory_url: str = "http://portal-admin:8080/v1/s2s/directory"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
@@ -84,4 +89,6 @@ def get_settings() -> Settings:
         # 預設開啟(portal 2026-08-18 已核可);設 "0"/"false" 即回到全 deny
         auto_grant_reader=_env("INBOX_AUTO_GRANT_READER", "1").lower()
         not in ("0", "false", "no", "off"),
+        # 空字串視同未設(`.env.example` 留空 = 用預設)
+        directory_url=_env("INBOX_DIRECTORY_URL") or "http://portal-admin:8080/v1/s2s/directory",
     )

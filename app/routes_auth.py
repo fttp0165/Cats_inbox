@@ -62,6 +62,12 @@ _ROLE_FEATURE = {
 }
 
 
+# T26:名冊同步 step-up 的 scope。🔴 **只有**同步按鈕帶它;一般登入維持 `openid`
+#   (`directory:read` 的 audience mapper 會讓 token 的 aud 含 portal-admin —— 帶進每一次登入,
+#    等於每一張登入 token 都讀得到全公司名冊。portal 手冊 §2)。
+DIRECTORY_SCOPE = "openid directory:read"
+
+
 def _landing_path(base_path: str, roles) -> str:
     """登入完成後該去哪一頁(T18)。
 
@@ -107,6 +113,13 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
     """
     router = APIRouter(tags=["auth"])
     cookie_kwargs = store.cookie_kwargs(settings.base_path)
+
+    # T26:同步按鈕的兩個相依。🔴 順序 = 能力在前、CSRF 在後(reader 要拿到 403 `forbidden`)。
+    from app.authz import CAP_MANAGE_ROLES, require_capability
+    from app.csrf import require_csrf
+
+    _require_manage_roles = require_capability(CAP_MANAGE_ROLES)
+    _require_csrf = require_csrf
     # T08c:共用的模板環境(`taipei` 過濾器只在 app/templating.py 登記一次)
     templates = make_templates()
 
@@ -224,6 +237,12 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         if error:
             # IdP 明確回錯(使用者按取消、consent 被拒)——不是我方的錯,別當 500
             log_event("oidc_callback_idp_error", error=error)
+            # T26:名冊同步的 step-up 也走這條 callback。它失敗時要說「沒有寫入任何資料」,
+            #   不是「登入沒有完成」(那個人明明還登入著)。只在 state 對得上時才採信交易種類。
+            failed = store.take_login(store.unseal(request.cookies.get(TX_COOKIE)))
+            if (failed is not None and failed.purpose == "directory" and state
+                    and secrets.compare_digest(state, failed.state)):
+                raise OidcError(400, "directory_step_up_failed", "名冊同步的登入確認被 IdP 拒絕")
             raise LoginFailed(400, error, "IdP 回傳錯誤")
 
         pending = store.take_login(store.unseal(request.cookies.get(TX_COOKIE)))
@@ -236,6 +255,10 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
             raise LoginFailed(400, "state_mismatch", "state 不符")
         if not code:
             raise LoginFailed(400, "missing_code", "缺授權碼")
+
+        if pending.purpose == "directory":
+            # T26:名冊同步的 step-up —— **不建 session、不動既有 session**,見 `_directory_callback`
+            return _directory_callback(request, pending, code)
 
         try:
             tokens = oidc.exchange_code(code=code, code_verifier=pending.code_verifier)
@@ -260,6 +283,113 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         resp = RedirectResponse(_landing_path(settings.base_path, roles), status_code=302)
         resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
         resp.delete_cookie(TX_COOKIE, path=cookie_kwargs["path"])
+        return resp
+
+    # ── T26:名冊同步(step-up)─────────────────────────────────────
+    def _directory_callback(request: Request, pending: PendingLogin, code: str):
+        """名冊同步 step-up 的後半:換 token → 驗本人 → 取名冊 → 存預覽。
+
+        參數: pending — `purpose="directory"` 的交易(state 已在 callback 比對過);code — 授權碼
+        回傳: 303 到預覽頁
+        副作用: 對 IdP 換 token、對 portal-admin 取名冊、在**記憶體**存一份預覽;**不寫資料庫**
+        錯誤: 換人 → 400 `directory_wrong_person`;換 token 失敗 → 400 `directory_step_up_failed`;
+              portal 拒絕 → 502 `directory_denied`;portal 失敗 / 逾時 / 形狀不對 → 502 `directory_unavailable`
+              (🔴 全部**零寫入**:計畫書 §3.5-3、4)
+
+        🔴 step-up 換到的 token(能讀全公司名冊)**只活在這個函式的區域變數裡**:
+           不寫進 session、不落地、不進 log、不進例外訊息;用一次即丟。
+           登入 session 的 token 原封不動(`tests/test_directory.py` 釘住)。
+        """
+        from app.authz import CAP_MANAGE_ROLES, Forbidden, has_capability
+        from app.db import session_scope
+        from app.deps import resolve_session
+        from app.directory import DirectoryMalformed, build_preview, parse_directory
+        from app.repo import get_user
+
+        # ① 這個瀏覽器現在登入的人,必須就是按下同步的那個人
+        session_key, data = resolve_session(request)
+        if data.sub != pending.for_sub:
+            log_event("directory_sync_rejected", sub=data.sub, reason="session_changed")
+            raise OidcError(400, "directory_wrong_person", "同步途中 session 換了人")
+        # ② 他現在仍有 manage_roles(按下按鈕之後可能被停用;每一步都重查,不信先前的判斷)
+        with session_scope() as db:
+            user = get_user(db, data.sub)
+            if user is None or not has_capability(user.active_roles(), CAP_MANAGE_ROLES):
+                raise Forbidden(CAP_MANAGE_ROLES)
+
+        try:
+            tokens = oidc.exchange_code(code=code, code_verifier=pending.code_verifier)
+            access = tokens.get("access_token", "")
+            claims = oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending.nonce,
+                                          access_token=access or None)
+        except OidcError as exc:
+            log_event("directory_sync_rejected", sub=data.sub, reason="step_up_failed", error=exc.code)
+            raise OidcError(400, "directory_step_up_failed", "名冊同步的登入確認沒有完成") from None
+        # ③ 🔴 token 的 sub 必須等於本人:IdP 那邊可能已換成另一個帳號(同一瀏覽器中途換人)。
+        #    不符就停在這裡 —— **不呼叫名冊**(別人的 token 不能拿來替這個 session 讀全公司名冊)。
+        if claims.get("sub") != pending.for_sub:
+            log_event("directory_sync_rejected", sub=data.sub, reason="token_sub_mismatch")
+            raise OidcError(400, "directory_wrong_person", "step-up token 的 sub 與操作者不同")
+
+        # ④ 取名冊。🔴 網址只來自設定(SSRF);任何失敗都**零寫入**
+        try:
+            status, payload = oidc.get_with_bearer(settings.directory_url, access, timeout=10.0)
+        except Exception as exc:     # 逾時、連不上、DNS —— 一律當「取不到」
+            # ⚠ 只記例外的**類別名**:例外訊息可能帶 URL 或標頭片段
+            log_event("directory_fetch_failed", sub=data.sub, reason=type(exc).__name__)
+            raise OidcError(502, "directory_unavailable", "名冊取不到") from None
+        if status in (401, 403):
+            log_event("directory_fetch_failed", sub=data.sub, status=status)
+            raise OidcError(502, "directory_denied", "portal 拒絕讀名冊")
+        if status != 200:
+            log_event("directory_fetch_failed", sub=data.sub, status=status)
+            raise OidcError(502, "directory_unavailable", "名冊取不到")
+        try:
+            snapshot = parse_directory(payload)
+        except DirectoryMalformed:
+            log_event("directory_fetch_failed", sub=data.sub, reason="malformed")
+            raise OidcError(502, "directory_unavailable", "名冊形狀不對") from None
+
+        with session_scope() as db:
+            preview = build_preview(db, snapshot, actor_sub=data.sub)
+        store.put_preview(session_key, preview)
+        log_event("directory_previewed", sub=data.sub, total=preview.counts["total"],
+                  added=preview.counts["added"], changed=preview.counts["changed"],
+                  gone=preview.counts["gone"])
+        resp = RedirectResponse(f"{settings.base_path}/admin/directory/preview", status_code=303)
+        resp.delete_cookie(TX_COOKIE, path=cookie_kwargs["path"])
+        return resp
+
+    @router.post("/admin/directory/sync", include_in_schema=False)
+    def directory_sync(request: Request, identity=Depends(_require_manage_roles), _csrf=Depends(_require_csrf)):
+        """「從平台同步」按鈕:發起 step-up(`openid directory:read`)。
+
+        回傳: 303 到 IdP 授權端點(Keycloak 已有 SSO session,不會再問密碼)
+        副作用: 在記憶體建一筆 `purpose="directory"` 的登入交易、設交易 cookie
+        錯誤: 非 admin → 403(🔴 能力檢查在 CSRF 之前:沒權限的人不該得到「頁面過期」這種答案)
+
+        ⚠ 計畫書 §3.1 原寫 `GET`,實作改 **POST + CSRF**:發起一次會換到「全公司名冊讀取權」的授權,
+          不應該能被別站一個 `<img src>` 觸發(見 T26 dev-log〈與計畫書的差異〉)。
+        🔴 表單上的任何欄位(例 `url`)一律不讀 —— 名冊網址只來自設定。
+        """
+        sub, _roles = identity
+        verifier = new_code_verifier()
+        pending = PendingLogin(
+            state=secrets.token_urlsafe(24),
+            nonce=secrets.token_urlsafe(24),
+            code_verifier=verifier,
+            created_at=clock(),
+            purpose="directory",
+            for_sub=sub,
+        )
+        tx_key = store.start_login(pending)
+        url = oidc.authorization_url(
+            state=pending.state, nonce=pending.nonce, code_challenge=code_challenge_for(verifier),
+            scope=DIRECTORY_SCOPE,
+        )
+        log_event("directory_step_up_redirect", sub=sub, scope=DIRECTORY_SCOPE)
+        resp = RedirectResponse(url, status_code=303)
+        resp.set_cookie(TX_COOKIE, store.seal(tx_key), max_age=TX_TTL_SECONDS, **cookie_kwargs)
         return resp
 
     # ── 自發登出(契約 §10,方向一)────────────────────────────────

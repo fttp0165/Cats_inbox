@@ -164,6 +164,24 @@ def ensure_user_on_login(
     return user
 
 
+def create_user_for_pre_grant(session: Session, sub: str) -> AppUser:
+    """為**還沒登入過**的人建本地列,好先派角色(T26 計畫書 §3.4)。
+
+    參數: sub — 呼叫方須先確認它在平台名冊上、啟用中、仍在名冊裡
+    回傳: AppUser(`last_login_at` 為空 = 「未登入過」)
+    副作用: INSERT 一列 `app_user`
+
+    🔴 **不寫 `display_name`**:L1 快取的唯一寫入路徑仍是 `ensure_user_on_login`(本人登入 token)。
+       名冊上的姓名放在 `directory_person`,兩者不互相回填。
+    ⚠ 對方之後第一次登入時,`ensure_user_on_login` 遇到這一列會照常補 `reader`、比對 bootstrap 清單
+      —— 先派的角色不受影響(`tests/test_directory.py::test_pre_grant_to_someone_who_never_logged_in`)。
+    """
+    user = AppUser(sub=sub, is_active=True, created_at=_utcnow(), last_login_at=None)
+    session.add(user)
+    session.flush()
+    return user
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # T08:訊息讀取
 #

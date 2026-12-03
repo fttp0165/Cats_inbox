@@ -231,7 +231,15 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "login_failed": ("登入沒有完成", "登入流程中斷了(取消登入、按了上一頁,或在登入頁停留太久)。請重新登入一次。"),
         "cannot_disable_own_admin": ("不能停用自己的管理員角色", "停用自己的 admin 會讓你失去後台,而且重新登入也救不回來。需要的話請另一位管理員操作。"),
         "confirm_required": ("請確認清除所有人", "整批清除會清掉所有人的顯示名稱快取。若確定要做,請勾選「確認清除所有人」後再送出;只清一個人請填 sub。"),
-        "user_not_found": ("查無此人", "本地沒有這個人(對方要先登入過一次,才會出現在名單上)。"),
+        "user_not_found": ("查無此人", "本地與平台名冊都沒有這個人。先按角色後台的「從平台同步」,或請對方登入一次。"),
+        # ── T26:平台名冊同步。🔴 失敗類一律寫明「沒有寫入任何資料」—— 管理員最需要知道的就是這一句 ──
+        "directory_wrong_person": ("登入的帳號不一樣", "同步途中確認到的帳號和目前後台登入的帳號不同,已停止;沒有寫入任何資料。請登出後以自己的帳號重新登入,再按一次「從平台同步」。"),
+        "directory_step_up_failed": ("同步沒有完成", "向登入服務確認身分的步驟沒有完成;沒有寫入任何資料。請回角色後台再按一次「從平台同步」。"),
+        "directory_unavailable": ("平台名冊暫時取不到", "平台名冊暫時取不到(連不上、逾時,或回傳的資料不完整);沒有寫入任何資料。請過幾分鐘再按一次「從平台同步」;持續發生請通知平台管理員。"),
+        "directory_denied": ("平台名冊暫時取不到", "平台拒絕了這次讀取:本服務尚未獲准讀名冊,或你的帳號沒有 directory-sync 角色;沒有寫入任何資料。請通知平台管理員。"),
+        "directory_preview_gone": ("預覽已失效", "名冊預覽只保留 10 分鐘,而且寫入一次就作廢。請回角色後台重新按「從平台同步」。"),
+        "person_disabled": ("這個帳號在平台上已停用", "平台上已停用的帳號(多半是離職)不能再授角色。"),
+        "shared_account_not_allowed": ("共用帳號不能拿這個角色", "共用帳號背後不只一個人,稽核認不出是誰,所以不能持有 admin 或 announcer。reader 可以照常開。"),
         "method_not_allowed": ("這個網址不能直接開啟", "這是表單送出用的網址,請回到原本的頁面操作。"),
         "validation_failed": ("送出的內容不完整", "有欄位沒有填或格式不對。請回到原本的頁面重新填寫。"),
         "bad_request": ("送出的內容不正確", "請回到原本的頁面修正後再送出。"),
@@ -304,7 +312,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         if isinstance(exc, LoginFailed) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code, text_key="login_failed")
         # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
-        if exc.status_code in (400, 401, 403, 404, 503) and _wants_html(request):
+        # T26:502 = 平台名冊取不到(對瀏覽器同樣給頁面,寫明「沒有寫入任何資料」)。
+        if exc.status_code in (400, 401, 403, 404, 502, 503) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code)
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers

@@ -83,6 +83,8 @@ class Transport(Protocol):
 
     def post_form(self, url: str, data: dict) -> tuple[int, dict]: ...
 
+    def get_with_bearer(self, url: str, token: str, *, timeout: float = 10.0) -> tuple[int, dict]: ...
+
 
 class HttpxTransport:
     """正式環境用的傳輸實作。
@@ -106,6 +108,24 @@ class HttpxTransport:
         import httpx
 
         r = httpx.post(url, data=data, timeout=self._timeout)
+        try:
+            body = r.json()
+        except ValueError:
+            body = {"error": "non_json_response"}
+        return r.status_code, body
+
+    def get_with_bearer(self, url: str, token: str, *, timeout: float = 10.0) -> tuple[int, dict]:
+        """帶 Bearer token 的 GET(T26:平台名冊)。
+
+        參數: url — 呼叫方決定(🔴 只能來自設定,見 `Settings.directory_url`);token — 轉發的 access token;
+              timeout — 名冊要讀全公司,給 10 秒(比 OIDC 的 5 秒長)
+        回傳: (狀態碼, JSON body);非 JSON 回應給 `{"error": "non_json_response"}`
+        副作用: 對外發 HTTP 請求。🔴 token 只放在標頭,**不進 log、不進例外訊息**。
+        錯誤: 逾時 / 連不上 → 拋 httpx 的例外(呼叫方一律當「取不到」處理)
+        """
+        import httpx
+
+        r = httpx.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout)
         try:
             body = r.json()
         except ValueError:
@@ -253,10 +273,12 @@ class OidcClient:
         base = self._s.public_base_url.rstrip("/")
         return f"{base}{self._s.base_path}/oidc/callback/"
 
-    def authorization_url(self, *, state: str, nonce: str, code_challenge: str) -> str:
+    def authorization_url(self, *, state: str, nonce: str, code_challenge: str, scope: str = "openid") -> str:
         """組出要把瀏覽器導去的授權端點 URL。
 
-        參數: state / nonce — 一次性隨機值;code_challenge — S256 challenge
+        參數: state / nonce — 一次性隨機值;code_challenge — S256 challenge;
+              scope — 預設 `openid`;**只有** T26 的名冊同步 step-up 傳 `openid directory:read`
+              (🔴 一般登入不得帶:`directory:read` 的 audience mapper 會讓每一張登入 token 都讀得到全公司名冊)
         回傳: 完整 URL(對外位址)
         副作用: 可能觸發一次 discovery
         """
@@ -269,7 +291,7 @@ class OidcClient:
                 # 刻意只要 openid:本服務不申請 email(通知一律站內顯示),
                 # 也不申請 groups——portal 已從 client 預設 scope 移除 email,
                 # 這裡再多要一次會讓「不申請」變成口號。
-                "scope": "openid",
+                "scope": scope,
                 "state": state,
                 "nonce": nonce,
                 "code_challenge": code_challenge,
@@ -552,6 +574,16 @@ class OidcClient:
             raise OidcError(401, "invalid_token", "at_hash 與 access_token 不符")
 
     # ── 登出(T06 會用到,先把端點取出來)─────────────────────────
+    def get_with_bearer(self, url: str, token: str, *, timeout: float = 10.0) -> tuple[int, dict]:
+        """以某張 access token 對資源方發 GET(T26:讀平台名冊,契約 §11.10 使用者代辦)。
+
+        參數: url — 🔴 只能來自設定(`Settings.directory_url`),不得來自 request;token;timeout
+        回傳: (狀態碼, JSON body)
+        副作用: 對外發 HTTP 請求(經注入的 transport,測試可替換)
+        錯誤: 逾時 / 連不上 → transport 拋出的例外原樣往上(呼叫方一律當「取不到」)
+        """
+        return self._transport.get_with_bearer(url, token, timeout=timeout)
+
     def end_session_url(self, *, id_token_hint: str | None, post_logout_redirect: str) -> str:
         """組出 IdP 的登出 URL。
 

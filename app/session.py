@@ -79,12 +79,23 @@ class SessionData:
 
 @dataclass
 class PendingLogin:
-    """一次尚未完成的登入(state / nonce / PKCE verifier)。"""
+    """一次尚未完成的登入(state / nonce / PKCE verifier)。
+
+    T26:同一條 callback 也接「名冊同步」的 step-up(`purpose="directory"`)。
+    🔴 `for_sub` = 按下同步的那個人;callback 換到的 token 的 `sub` 必須等於它,
+       否則一律拒絕、不取名冊(同一個瀏覽器中途換了人)。
+    """
 
     state: str
     nonce: str
     code_verifier: str
     created_at: float
+    purpose: str = "login"          # "login" | "directory"
+    for_sub: str | None = None      # purpose="directory" 時必填
+
+
+# 名冊預覽的存活時間(T26):按下「寫入」前最多 10 分鐘;逾時要重新同步。
+PREVIEW_TTL_SECONDS = 600
 
 
 class SessionStore:
@@ -110,6 +121,10 @@ class SessionStore:
         self._now = clock or clock_module.now
         self._sessions: dict[str, SessionData] = {}
         self._pending: dict[str, PendingLogin] = {}
+        # T26:名冊預覽,以 session 索引鍵為鍵 → (建立時間, 預覽物件)。
+        #   🔴 放記憶體不放 DB:預覽是全公司名冊,寫進 DB 等於「沒按確認就落地」;
+        #      重啟即失效可以接受(重按一次同步)。
+        self._previews: dict[str, tuple[float, object]] = {}
 
     # ── cookie 值 ─────────────────────────────────────────────────
     def seal(self, key: str) -> str:
@@ -221,6 +236,26 @@ class SessionStore:
         for k in keys:
             self._sessions.pop(k, None)
         return len(keys)
+
+    # ── T26:名冊預覽 ─────────────────────────────────────────────
+    def put_preview(self, key: str, preview: object) -> None:
+        """存某個 session 的名冊預覽(同一個 session 只留最新一份)。"""
+        self._previews[key] = (self._now(), preview)
+        deadline = self._now() - PREVIEW_TTL_SECONDS
+        for k in [k for k, (t, _p) in self._previews.items() if t < deadline]:
+            self._previews.pop(k, None)
+
+    def get_preview(self, key: str | None) -> object | None:
+        """取某個 session 的名冊預覽;不存在或逾時回 None。"""
+        item = self._previews.get(key) if key else None
+        if item is None or self._now() - item[0] > PREVIEW_TTL_SECONDS:
+            return None
+        return item[1]
+
+    def drop_preview(self, key: str | None) -> None:
+        """丟掉預覽(寫入之後:用過即丟)。"""
+        if key:
+            self._previews.pop(key, None)
 
     def cookie_kwargs(self, base_path: str) -> dict:
         """統一的 cookie 屬性(契約 §4.10)。

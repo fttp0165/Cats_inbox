@@ -106,6 +106,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .pill-brand { background: var(--brand-soft); color: var(--brand-ink); }
 .pill-amber { background: var(--amber-soft); color: var(--amber-ink); }
 .pill-green { background: var(--green-soft); color: var(--green); }
+/* T26:平台上已停用的帳號(角色後台);淺底深字,沿 .role-toggle 停用 hover 的配色 */
+.pill-red { background: #fdecec; color: var(--red); }
 .pill-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 
 /* ── 卡片(訊息 / 公告)─────────────────────────────────────────────── */

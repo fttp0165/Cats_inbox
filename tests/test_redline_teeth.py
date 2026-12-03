@@ -132,6 +132,8 @@ _ALLOWED_LOG_FIELDS = {
     "code_challenge_method", "detail", "enabled", "error", "had_sid", "message_id", "messages",
     "method", "ms", "path", "reason", "recipient_sub", "redirect_uri", "removed", "replayed",
     "role", "scope", "status", "sub", "target", "via",
+    # T26:名冊同步的**數字**(計畫書 §3.5-6)。姓名、帳號、部門一律不得進 log。
+    "total", "added", "disabled", "changed", "gone",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {
