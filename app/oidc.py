@@ -66,6 +66,16 @@ class OidcError(Exception):
         self.headers = headers
 
 
+class LoginFailed(OidcError):
+    """登入流程本身沒完成(T19):IdP 回錯、交易不存在或已用過、state 不符、缺 code、換 token 失敗。
+
+    與一般 `OidcError` 的差別只在**瀏覽器看到什麼**:錯誤處理對它一律算繪「登入沒有完成」+「重新登入」,
+    畫面上只顯示錯誤代碼(細節照舊只進 log)。非瀏覽器呼叫方拿到的 JSON 與狀態碼**不變**。
+    🔴 為什麼要分出來:這五種失敗對使用者是同一件事(重來一次就好),而原本是一行英文 JSON ——
+       按取消、按上一頁、在登入頁停超過 10 分鐘,都會走到這裡(UXF-02、UXS-06)。
+    """
+
+
 class Transport(Protocol):
     """HTTP 傳輸介面(抽出來是為了讓測試不需要真的 Keycloak)。"""
 

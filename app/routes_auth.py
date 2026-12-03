@@ -16,10 +16,11 @@ import secrets
 
 
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.templating import make_templates, nav_context
 from app.oidc import (
+    LoginFailed,
     OidcClient,
     OidcError,
     code_challenge_for,
@@ -51,6 +52,15 @@ def _display_claim(claims: dict, key: str) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+# T19:待開通頁用的「角色 → 使用者看得懂的功能名稱」。只用於顯示。
+_ROLE_FEATURE = {
+    "reader": "讀取自己的訊息與公告",
+    "sender": "寄站內信",
+    "announcer": "發布公告",
+    "admin": "管理角色與推送來源",
+}
+
 
 def _landing_path(base_path: str, roles) -> str:
     """登入完成後該去哪一頁(T18)。
@@ -214,18 +224,18 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         if error:
             # IdP 明確回錯(使用者按取消、consent 被拒)——不是我方的錯,別當 500
             log_event("oidc_callback_idp_error", error=error)
-            return JSONResponse({"error": error}, status_code=400)
+            raise LoginFailed(400, error, "IdP 回傳錯誤")
 
         pending = store.take_login(store.unseal(request.cookies.get(TX_COOKIE)))
         if pending is None:
             # 交易不存在:cookie 過期、被清、或**同一個 callback 被重放第二次**
-            return JSONResponse({"error": "no_login_transaction"}, status_code=400)
+            raise LoginFailed(400, "no_login_transaction", "登入交易不存在或已用過")
         if not state or not secrets.compare_digest(state, pending.state):
             # state 是 CSRF 防護;不符一律拒,且**不建 session**
             log_event("oidc_state_mismatch")
-            return JSONResponse({"error": "state_mismatch"}, status_code=400)
+            raise LoginFailed(400, "state_mismatch", "state 不符")
         if not code:
-            return JSONResponse({"error": "missing_code"}, status_code=400)
+            raise LoginFailed(400, "missing_code", "缺授權碼")
 
         try:
             tokens = oidc.exchange_code(code=code, code_verifier=pending.code_verifier)
@@ -234,7 +244,7 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
             # 💡 契約 v2.17:壞 code 在這裡會得到 `invalid_grant`,
             # 而 secret 錯會是 `invalid_client`——log 這個代碼就能分辨兩者。
             log_event("oidc_callback_failed", error=exc.code)
-            return JSONResponse({"error": exc.code}, status_code=exc.status_code)
+            raise LoginFailed(exc.status_code, exc.code, exc.detail) from exc
 
         key = store.create(data)
         log_event("oidc_login_ok", sub=data.sub)
@@ -366,11 +376,25 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         而契約 §4.3 明文建議「待開通頁顯示使用者自己的 sub 供自助取得」。
         """
         _key, data = session
+        # T19:依角色說三種話(UXF-10、UXS-08)。原本一律寫「你的帳號尚未開通」,而 403 頁的
+        #   「查看我的識別碼」會把**已開通**的人帶來這裡 —— 告訴他一件不是事實的事。
+        #   opened = 有啟用中的角色(列出目前的功能,缺的請管理員開);disabled = 有角色列但全被停用;
+        #   none = 從沒被開通過。⚠ 只讀角色顯示,不作任何授權判斷(這一頁本來就不要求角色)。
+        from app.db import session_scope
+        from app.repo import get_user
+
+        with session_scope() as db:
+            user = get_user(db, data.sub)
+            active = user.active_roles() if user is not None else []
+            has_rows = bool(user is not None and user.roles)
+        state = "opened" if active else ("disabled" if has_rows else "none")
+        features = [_ROLE_FEATURE[r] for r in active if r in _ROLE_FEATURE]
         return templates.TemplateResponse(
             request=request,
             name="pending.html",
-            # T08c:待開通的人沒有任何角色 → 導覽列只有回入口與登出(不顯示會 403 的收件匣)
-            context={"sub": data.sub, "base_path": settings.base_path, **nav_context((), active="pending")},
+            # 導覽列依實際角色(T19;原本固定為空 —— 已開通的人在這頁看不到回收件匣的入口)
+            context={"sub": data.sub, "base_path": settings.base_path, "state": state,
+                     "features": features, **nav_context(active, active="pending")},
             headers={"Cache-Control": "no-store"},
         )
 

@@ -15,6 +15,8 @@
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -22,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app import __version__
 from app import clock as clock_module
 from app.config import get_settings
-from app.oidc import OidcClient, OidcError, log_event
+from app.oidc import LoginFailed, OidcClient, OidcError, log_event
 
 
 def create_app(*, transport=None, clock=None) -> FastAPI:
@@ -223,20 +225,41 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "forbidden": ("沒有這個功能的權限", "你的帳號目前沒有開通這個功能。把待開通頁上的識別碼交給管理員即可開通。"),
         "csrf_failed": ("頁面已過期", "這個頁面開太久了(或你在別的分頁重新登入過)。請重新整理後再送出一次。"),
         "not_found": ("找不到這個頁面", "網址可能打錯了,或這則內容已經不存在。"),
+        # ── T19:原本這些情況對瀏覽器是「發生錯誤,請稍後再試」或裸 JSON ──
+        # 🔴 session_expired:IdP session 逾時 / 續期失敗。文案原本叫人「稍後再試」,而該做的是重新登入。
+        "session_expired": ("登入已過期", "你的登入已經過期(閒置太久或已在別處登出)。請重新登入。"),
+        "login_failed": ("登入沒有完成", "登入流程中斷了(取消登入、按了上一頁,或在登入頁停留太久)。請重新登入一次。"),
+        "cannot_disable_own_admin": ("不能停用自己的管理員角色", "停用自己的 admin 會讓你失去後台,而且重新登入也救不回來。需要的話請另一位管理員操作。"),
+        "confirm_required": ("請確認清除所有人", "整批清除會清掉所有人的顯示名稱快取。若確定要做,請勾選「確認清除所有人」後再送出;只清一個人請填 sub。"),
+        "user_not_found": ("查無此人", "本地沒有這個人(對方要先登入過一次,才會出現在名單上)。"),
+        "method_not_allowed": ("這個網址不能直接開啟", "這是表單送出用的網址,請回到原本的頁面操作。"),
+        "validation_failed": ("送出的內容不完整", "有欄位沒有填或格式不對。請回到原本的頁面重新填寫。"),
+        "bad_request": ("送出的內容不正確", "請回到原本的頁面修正後再送出。"),
+        "idp_unavailable": ("登入服務暫時連不上", "請過一分鐘再重新登入;持續發生請通知平台管理員。"),
     }
+    # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
+    _STATUS_FALLBACK = {400: "bad_request", 401: "not_authenticated", 404: "not_found",
+                        405: "method_not_allowed", 422: "validation_failed", 503: "idp_unavailable"}
 
     def _wants_html(request) -> bool:
         """這個請求是瀏覽器在看頁面嗎(而不是程式在呼叫 API)。"""
         return ("text/html" in request.headers.get("accept", "")
                 and "/api/" not in request.url.path)
 
-    def _error_page(request, status: int, code: str):
-        """算繪錯誤頁(狀態碼照舊)。"""
-        title, text = _ERROR_TEXT.get(code, ("發生錯誤", "請稍後再試,或回收件匣。"))
+    def _error_page(request, status: int, code: str, *, text_key: str | None = None):
+        """算繪錯誤頁(狀態碼照舊)。
+
+        參數: code — 畫面上顯示的錯誤代碼;text_key — 文案的鍵(預設 = code;
+              沒有專屬文案時依狀態碼退回通用文案,T19)
+        """
+        key = text_key or code
+        if key not in _ERROR_TEXT:
+            key = _STATUS_FALLBACK.get(status, key)
+        title, text = _ERROR_TEXT.get(key, ("發生錯誤", "請稍後再試,或回收件匣。"))
         return _error_templates.TemplateResponse(
             request=request, name="error.html", status_code=status,
             context={"base_path": settings.base_path, "code": code, "status": status,
-                     "title": title, "text": text,
+                     "title": title, "text": text, "kind": key,
                      "login_url": f"{settings.base_path}/oidc/login"},
             headers={"Cache-Control": "no-store"},
         )
@@ -244,10 +267,22 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     @app.exception_handler(StarletteHTTPException)
     def _http_error_handler(request, exc: StarletteHTTPException):
         """路由不存在等 Starlette 層錯誤:瀏覽器給頁面,其餘維持 FastAPI 預設的 JSON 形狀。"""
-        if exc.status_code == 404 and _wants_html(request):
-            return _error_page(request, 404, "not_found")
+        # T19:404 以外(405 方法不允許等)對瀏覽器也給頁面。
+        if _wants_html(request):
+            code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
+            return _error_page(request, exc.status_code, code)
         return JSONResponse({"detail": exc.detail}, status_code=exc.status_code,
                             headers=getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error_handler(request, exc: RequestValidationError):
+        """表單或參數驗證失敗(422,T19):瀏覽器給頁面,其餘維持 FastAPI 預設的 `{"detail": [...]}`。
+
+        ⚠ 頁面不列出是哪一個欄位、值是什麼 —— 原值可能是公告內容(不回彈、不進畫面)。
+        """
+        if _wants_html(request):
+            return _error_page(request, 422, "validation_failed")
+        return await request_validation_exception_handler(request, exc)
 
     @app.exception_handler(OidcError)
     def _oidc_error_handler(request, exc: OidcError):
@@ -265,7 +300,11 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         #    `/inbox/api/v1/…` —— 所以服務呼叫方永遠走下面的 JSON 分支並拿到標頭。
         #    ⚠ 只留任一邊都不會有測試以外的症狀:少了上半,真人看到裸 JSON;
         #      少了下半,來源系統的 SDK 拿不到 `WWW-Authenticate` 而無從判斷該重取 token。
-        if exc.status_code in (401, 403, 404) and _wants_html(request):
+        # T19:登入流程本身的失敗一律「登入沒有完成」+ 重新登入(畫面只顯示代碼)。
+        if isinstance(exc, LoginFailed) and _wants_html(request):
+            return _error_page(request, exc.status_code, exc.code, text_key="login_failed")
+        # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
+        if exc.status_code in (400, 401, 403, 404, 503) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code)
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers

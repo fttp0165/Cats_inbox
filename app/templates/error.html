@@ -1,5 +1,5 @@
 {# 瀏覽器錯誤頁(T08d)。由 `app/main.py` 的錯誤處理在 **Accept 含 text/html 且非 /api/** 時算繪;
-   🔴 狀態碼照舊(401 / 403 / 404),只換 body —— API 與非瀏覽器呼叫方仍拿 JSON。
+   🔴 狀態碼照舊(400 / 401 / 403 / 404 / 405 / 422 / 503,T19 起),只換 body —— API 與非瀏覽器呼叫方仍拿 JSON。
    🔴 401 只給「登入」按鈕、不自動導向 IdP(深層頁未登入要不要導向是 T12 的決定)。
    ⚠ 這一頁拿不到身分(錯誤處理不查 session),所以導覽列只有「回入口」與「登入」。 #}
 {% extends "layout/base.html" %}
@@ -15,10 +15,12 @@
     <h1>{{ title }}</h1>
     <p>{{ text }}</p>
     <div class="hero-actions">
-      {% if code == "not_authenticated" %}
-        <a class="btn btn-brand" href="{{ login_url }}">{{ icons.icon("login", 16) }} 登入</a>
+      {# T19:401(未登入、登入已過期)一律在主區塊給登入按鈕 —— 原本只有 not_authenticated 有,
+         session_expired 的人只看到「回收件匣」,點下去又是一張 401。登入流程失敗同樣給「重新登入」。 #}
+      {% if status == 401 or kind == "login_failed" %}
+        <a class="btn btn-brand" href="{{ login_url }}">{{ icons.icon("login", 16) }} {{ '重新登入' if kind in ('login_failed', 'session_expired') else '登入' }}</a>
       {% elif code == "forbidden" %}
-        <a class="btn btn-brand" href="{{ base_path }}/pending">{{ icons.icon("user", 16) }} 查看我的識別碼</a>
+        <a class="btn btn-brand" href="{{ base_path }}/pending">{{ icons.icon("user", 16) }} 查看我的權限與識別碼</a>
         <a class="btn btn-outline-secondary btn-ghost" href="{{ base_path }}/">回收件匣</a>
       {% else %}
         <a class="btn btn-brand" href="{{ base_path }}/">{{ icons.icon("inbox", 16) }} 回收件匣</a>
