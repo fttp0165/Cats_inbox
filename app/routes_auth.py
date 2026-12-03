@@ -52,6 +52,38 @@ def _display_claim(claims: dict, key: str) -> str | None:
         return value.strip()
     return None
 
+def _landing_path(base_path: str, roles) -> str:
+    """登入完成後該去哪一頁(T18)。
+
+    參數: base_path — 例 `/inbox`;roles — 該人**登入當下**的啟用角色
+    回傳: 站內相對路徑
+    副作用: 無
+
+    順序即優先序:能讀信 → 收件匣;能管角色 → 角色後台;能發公告 → 發布頁;都不能 → 待開通頁。
+    🔴 為什麼不是「有角色 → 收件匣,沒角色 → 待開通」兩分:`admin` **刻意不含** `read_own`
+       (`app/authz.py`,DI-2 條件②:停用 reader 要對管理員也有效)。只有 admin 的人若被導到
+       收件匣會得 403,導到待開通頁則會看到錯的「你的帳號尚未開通」—— 兩種都是在告訴他假話。
+    ⚠ 原本一律導 `/me`(JSON 探針),是 T04 先求能驗證登入的暫時做法,T08 該改而沒改
+      (T04/T05 dev-log 遺留項;稽核 UXF-01 等 4 條)。`/me` 本身保留給探針。
+    ⚠ 刻意**不**收 `?next=`(登入後回原頁):那會新增一條轉址面,要同站白名單與測試,
+      延到 T12 與優化計畫書 U7 一起做。
+    """
+    from app.authz import (
+        CAP_MANAGE_ROLES,
+        CAP_PUBLISH_ANNOUNCEMENT,
+        CAP_READ_OWN,
+        has_capability,
+    )
+
+    if has_capability(roles, CAP_READ_OWN):
+        return f"{base_path}/"
+    if has_capability(roles, CAP_MANAGE_ROLES):
+        return f"{base_path}/admin/users"
+    if has_capability(roles, CAP_PUBLISH_ANNOUNCEMENT):
+        return f"{base_path}/announcements/new"
+    return f"{base_path}/pending"
+
+
 def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock) -> APIRouter:
     """建立 auth 路由。
 
@@ -176,7 +208,7 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
                  error: str | None = None):
         """接 IdP 的授權碼,換 token、驗 id_token、建 session。
 
-        回傳: 302 到 `{base_path}/me`(T08 會改成收件匣首頁)
+        回傳: 302 到依角色決定的落地頁(T18,見 `_landing_path`)
         副作用: 建立 session、設 session cookie、刪交易 cookie
         """
         if error:
@@ -207,7 +239,15 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         key = store.create(data)
         log_event("oidc_login_ok", sub=data.sub)
 
-        resp = RedirectResponse(f"{settings.base_path}/me", status_code=302)
+        # T18:依登入當下的本地角色決定落地頁。角色在 `_session_from_tokens` 裡的首登建號 /
+        #   bootstrap 比對**之後**才讀,所以新同事第一次登入就拿得到自動授與的 reader。
+        from app.db import session_scope
+        from app.repo import get_user
+
+        with session_scope() as db:
+            user = get_user(db, data.sub)
+            roles = user.active_roles() if user is not None else []
+        resp = RedirectResponse(_landing_path(settings.base_path, roles), status_code=302)
         resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
         resp.delete_cookie(TX_COOKIE, path=cookie_kwargs["path"])
         return resp
