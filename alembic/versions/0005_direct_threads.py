@@ -118,7 +118,20 @@ def downgrade() -> None:
     """只拆本 revision 加的東西。🔴 不刪任何訊息,不動 `0001`–`0004` 的表與欄位。
 
     🔴 會拆掉 `message_query_audit`(連同稽核紀錄)—— **上線後不得執行**,見檔頭。
+    🔴 T17 複驗 #7:把「上線後不得執行」從文件變成程式 —— 稽核表有任何一列、或有任何 `direct` 訊息,
+       就**中止、不變更任何東西**。理由兩個:①拆稽核表 = 刪稽核紀錄(憲法 A.3 例外條件 ①「只能新增」);
+       ②拆了 `thread` 卻留著 `direct` 列,再 upgrade 會被 `upgrade()` 自己的前置檢查擋下 —— 回不去也上不來。
+       退版一律只換映像(SOP §4.1 ④;`0.1.8` 不讀新表)。
     """
+    conn = op.get_bind()
+    audits = conn.execute(sa.text("SELECT count(*) FROM message_query_audit")).scalar_one()
+    directs = conn.execute(sa.text("SELECT count(*) FROM message WHERE category = 'direct'")).scalar_one()
+    if audits or directs:
+        raise RuntimeError(
+            f"0005 downgrade 中止:message_query_audit 有 {audits} 列、direct 訊息 {directs} 則;"
+            "降版會刪掉稽核紀錄、且之後無法再 upgrade。未變更任何資料。退版請只換回上一版映像(SOP §4.1 ④)。"
+        )
+
     op.drop_table("message_query_audit")          # 觸發器隨表消失
     op.execute("DROP FUNCTION IF EXISTS message_query_audit_append_only()")
     op.drop_index("ix_message_sender_created", table_name="message")

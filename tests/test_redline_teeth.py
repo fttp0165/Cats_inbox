@@ -143,6 +143,8 @@ _ALLOWED_LOG_FIELDS = {
     "result_count",
     # T16c:靜默登入的 `prompt`(值固定 `none`,不是使用者輸入)
     "prompt",
+    # T17:名冊寫入時停用共用帳號 `sender` 的**人數**(與 `granted` 同類;複驗 #1)
+    "revoked",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {

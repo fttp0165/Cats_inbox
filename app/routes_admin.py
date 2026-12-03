@@ -39,8 +39,10 @@ from app.validation import BadRequest, NotFound, iso_utc
 
 # T26:共用帳號不得持有的角色(計畫書 §3.4,Benny 2026-12-03 核可)。
 #   理由:共用帳號背後不只一個人,稽核在它身上不成立(portal 憲法 OIDC 紅線第 4 例外);
-#   管理角色與發布公告必須認得到「是誰」。`reader` 照常;`sender` 依優化計畫書 §5.2 留到 M6。
-SHARED_ACCOUNT_FORBIDDEN_ROLES = ("admin", "announcer")
+#   管理角色與發布公告必須認得到「是誰」。`reader` 照常。
+#   T17 起加 `sender`(契約 §6 ③「共用帳號不可寄」;複驗 #1):原本「留到 M6」,而 M6 的 T16b 只在
+#   **自動授**時擋,逐人按鈕仍授得出去。名冊寫入與登入時的收回見 `app/direct.py::revoke_sender_from_shared`。
+SHARED_ACCOUNT_FORBIDDEN_ROLES = ("admin", "announcer", "sender")
 
 # T26:所有人列表的篩選(GET `show=`;值都不是個資)
 USER_FILTERS = {
@@ -56,6 +58,8 @@ USER_FILTERS = {
 BULK_ROLES = ("reader", "sender")
 # T31:批次時共用帳號**另外**略過的角色(Benny 2026-12-02「共用帳號不可寄」;優化計畫書 §5.2 條件 5)。
 #   ⚠ 只管批次:逐人按鈕維持現狀,規則留到 M6(T16b 自動授 sender)一起定。
+#   ⚠ T17 起 `SHARED_ACCOUNT_FORBIDDEN_ROLES` 已含 `sender`,本常數在 `_grant_refusal` 裡不再有額外作用;
+#     留著是因為批次的「略過」計數與畫面文案以它為準(`tests/test_admin_users_view.py`)。
 BULK_SHARED_SKIP_ROLES = ("sender",)
 # T31:一次最多幾人。🔴 上限由 Starlette 決定:表單解析預設**最多 1000 個欄位**,超過就在進到本服務之前回
 #   `{"detail": "Too many fields…"}`(JSON、不是我們的錯誤頁)。批次表單另有 csrf / role / enabled / view 四欄,
@@ -603,10 +607,14 @@ def build_admin_router(*, settings) -> APIRouter:
                 from app.direct import backfill_auto_sender
 
                 granted = backfill_auto_sender(db)
+            # 🔴 T17 複驗 #1:這一份名冊把誰標成共用,誰的 `sender` 就在同一個交易裡停掉(不看上面的開關)
+            from app.direct import revoke_sender_from_shared
+
+            revoked = len(revoke_sender_from_shared(db))
         request.app.state.session_store.drop_preview(session_key_of(request))
         log_event("directory_synced", actor=actor_sub, total=counts["total"], added=counts["added"],
                   disabled=counts["disabled"], changed=counts["changed"], gone=counts["gone"],
-                  granted=granted)
+                  granted=granted, revoked=revoked)
         return RedirectResponse(f"{settings.base_path}/admin/users", status_code=303)
 
     @router.post("/users/purge-display-names", include_in_schema=False)

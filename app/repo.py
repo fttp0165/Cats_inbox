@@ -164,6 +164,11 @@ def ensure_user_on_login(
         from app.direct import grant_auto_sender_if_qualified
 
         grant_auto_sender_if_qualified(session, sub)
+    # 🔴 T17 複驗 #1:名冊說他是共用帳號,就不得有啟用中的 `sender`(**不看**上面那個開關)。
+    #    換版會登出所有人 → 0.1.8 時代逐人授給共用帳號的 `sender` 在他下一次登入時就停掉。
+    from app.direct import revoke_sender_from_shared
+
+    revoke_sender_from_shared(session, sub=sub)
 
     # ── bootstrap 管理員清單 ──
     wanted = {s.strip() for s in bootstrap_admin_subs.split(",") if s.strip()}

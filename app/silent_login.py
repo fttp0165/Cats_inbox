@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import secrets
 
 from fastapi.responses import RedirectResponse
@@ -43,6 +44,19 @@ def is_dock_path(path: str, base_path: str) -> bool:
     return path.startswith(dock_prefix(base_path))
 
 
+def tx_cookie_name(state: str) -> str:
+    """這一筆靜默登入的交易 cookie 名稱:`inbox_oidc_tx_silent_` + state 的 SHA-256 前 16 碼。
+
+    🔴 修 T17 複驗 #4:原本全部靜默登入共用**一個** cookie 槽。徽章與面板(或兩個 App 分頁)同時開窗時,
+       後開的蓋掉先開的;先回來的 callback 拿到別人的交易 → state 對不上 → 放棄並**吃掉**那筆交易 →
+       兩個都失敗、5 分鐘不再試。每一筆交易一個槽,callback 只讀**自己 state 那一槽**。
+    ⚠ 名稱由 state 雜湊而來(不直接用 state):cookie 名稱只能是 token 字元,而 callback 的 state 來自網址、
+      可能是任何字;雜湊之後一律是 16 個十六進位字。
+    """
+    digest = hashlib.sha256(state.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{SILENT_TX_COOKIE}_{digest}"
+
+
 def is_quiet(request) -> bool:
     """安靜期內嗎(上一次靜默登入失敗後 5 分鐘內)。"""
     return request.cookies.get(QUIET_COOKIE) == "1"
@@ -53,7 +67,7 @@ def start(request, *, base_path: str) -> RedirectResponse:
 
     參數: request — 觸發的那一個窗內 GET;base_path — `/inbox`
     回傳: 302
-    副作用: 存登入交易;設 `inbox_oidc_tx_silent`(不動一般登入的 `inbox_oidc_tx`);
+    副作用: 存登入交易;設 `inbox_oidc_tx_silent_<state 雜湊>`(不動一般登入的 `inbox_oidc_tx`);
             log `oidc_login_redirect`(`prompt="none"`)
     🔴 呼叫方必須先確認:路徑在窗底下、方法是 GET、不在安靜期。
     """
@@ -77,21 +91,25 @@ def start(request, *, base_path: str) -> RedirectResponse:
     log_event("oidc_login_redirect", redirect_uri=oidc.redirect_uri, code_challenge_method="S256",
               scope="openid", prompt="none")
     resp = RedirectResponse(url, status_code=302)
-    resp.set_cookie(SILENT_TX_COOKIE, store.seal(key), max_age=TX_TTL_SECONDS,
+    resp.set_cookie(tx_cookie_name(pending.state), store.seal(key), max_age=TX_TTL_SECONDS,
                     **store.cookie_kwargs(base_path))
     return resp
 
 
-def give_up(target: str, *, store, base_path: str) -> RedirectResponse:
+def give_up(target: str, *, store, base_path: str, state: str) -> RedirectResponse:
     """靜默登入沒成功(任何原因):種安靜 cookie,302 回窗內。
 
     參數: target — 交易裡存的窗內路徑;沒有交易時傳 `dock_prefix(base_path)`
+          state — 這一次 callback 的 state(只刪**這一槽**的交易 cookie)
     回傳: 302
-    副作用: 設 `inbox_dock_quiet`(`Max-Age=300`,`Path=/inbox/dock/`);刪靜默交易 cookie
+    副作用: 設 `inbox_dock_quiet`(`Max-Age=300`,`Path=/inbox/dock/`);刪這一槽的靜默交易 cookie
+    🔴 只刪自己那一槽:對不上的 callback(含跨站連結偽造的)不得清掉別人進行中的靜默登入(T17 複驗 #4)。
+    ⚠ 沒有交易也照樣種安靜 cookie(接受跨站連結能讓窗 5 分鐘不自動登入):不種的話,
+      cookie 存不進去的瀏覽器會在「開窗 → 靜默登入 → 沒交易 → 回窗」之間無限轉址。
     """
     resp = RedirectResponse(target, status_code=302)
     kw = store.cookie_kwargs(base_path)
     resp.set_cookie(QUIET_COOKIE, "1", max_age=QUIET_SECONDS,
                     **{**kw, "path": dock_prefix(base_path)})
-    resp.delete_cookie(SILENT_TX_COOKIE, path=kw["path"])
+    resp.delete_cookie(tx_cookie_name(state), path=kw["path"])
     return resp

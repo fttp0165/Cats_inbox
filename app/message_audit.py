@@ -22,7 +22,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.direct import _INVISIBLE, RateLimited, _like_escape, strip_invisible, validate_query
+from app.direct import _INVISIBLE, RateLimited, _like_escape, lock_quota, strip_invisible, validate_query
 from app.models import (
     AUDIT_REASON_MAX,
     CATEGORY_DIRECT,
@@ -64,9 +64,14 @@ class Criteria:
 
 
 def validate_reason(text: str | None) -> str:
-    """事由:去頭尾空白後 10–200 字;控制字元 → 400。🔴 錯誤訊息不回彈原值。"""
+    """事由:去頭尾空白後最多 200 字、**看得到的字**至少 10 個;控制字元、看不見的字 → 400。
+
+    🔴 錯誤訊息不回彈原值。
+    🔴 下限數「非空白字」(T17 複驗 #3):原本數 `len`,「一 二 三 四 五」靠空白就湊得到 10;
+       看不見的字(韓文填充字、U+2060 …)另由 `_INVISIBLE` 拒收 —— 兩者都會讓稽核列上的事由是空的。
+    """
     t = (text or "").strip()
-    if len(t) < REASON_MIN:
+    if sum(1 for ch in t if not ch.isspace()) < REASON_MIN:
         raise BadRequest("reason_required", f"事由必填,至少 {REASON_MIN} 字")
     if len(t) > REASON_MAX:
         raise BadRequest("reason_too_long", f"事由最多 {REASON_MAX} 字")
@@ -194,6 +199,7 @@ def check_query_rate(session: Session, *, actor_sub: str) -> None:
     被拒的查詢(400 / 429)沒有稽核列,所以**不佔額度**(與寄信額度 T16a 同一個規則)。
     ⚠ 是對 A.3 例外的**收緊**;計畫書 §3.7 v1.5 回寫。
     """
+    lock_quota(session, kind="message_query", sub=actor_sub)   # 🔴 先取鎖再數(T17 複驗 #2)
     since = datetime.now(timezone.utc) - QUERY_WINDOW
     # ⚠ 寫成 `func.count(MessageQueryAudit.id)` 而不是 `.select_from(MessageQueryAudit)`:
     #   源碼守門(`test_no_code_path_updates_or_deletes_the_audit_table`)只准這張表以欄位或 `select()` 的第一個參數出現

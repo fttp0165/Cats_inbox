@@ -24,9 +24,18 @@ CUR = app.__version__
 
 
 def _bump(v: str, minor_delta: int) -> str:
-    """把 `X.Y.Z` 的 Z 加減 `minor_delta`(造測試用的前後版號)。"""
+    """把 `X.Y.Z` 往前 / 往後數 `minor_delta` 個版號(造測試用的前後版號;一定是合法、可比大小的版號)。
+
+    🔴 修正根因(T17,發 `0.2.0` 時才露出來):原本直接算 `Z + minor_delta`,當前版是 `0.2.0` 時
+       「前一版」成了 `0.2.-1` —— `parse_version` 看不懂 → 測試資料本身是壞的,兩支測試紅。
+       `0.1.8` 以前 Z ≥ 4 所以一直沒出事。改為**借位**:`0.2.0` 往前一版是 `0.1.9999`(每段最多 4 位數,
+       與 `_VERSION_RE` 一致),順序與真實版號相同。
+    """
     a, b, c = (int(x) for x in v.split("."))
-    return f"{a}.{b}.{c + minor_delta}"
+    n = (a * 10_000 + b) * 10_000 + c + minor_delta
+    a, rest = divmod(n, 10_000 ** 2)
+    b, c = divmod(rest, 10_000)
+    return f"{a}.{b}.{c}"
 
 
 PREV1, PREV2, PREV3, PREV4 = (_bump(CUR, -n) for n in (1, 2, 3, 4))

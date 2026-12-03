@@ -15,10 +15,13 @@
 from __future__ import annotations
 
 import re
+import sys
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -41,10 +44,30 @@ MESSAGES_PER_HOUR = 60       # 每人每小時最多寄幾則訊息(開對話的
 CONVERSATION_LIMIT = 50      # 開啟對話時回傳最後幾則
 RATE_WINDOW = timedelta(hours=1)
 
-# Unicode 雙向控制字元(U+202A–202E、U+2066–2069)與零寬字元(U+200B–200D、U+FEFF)。
+# 看不見的字(T17 複驗 #3 擴大;原本只列雙向控制 U+202A–202E、U+2066–2069 與零寬 U+200B–200D、U+FEFF)。
 # 🔴 同事可控的文字會顯示給另一個人看;雙向字元能讓 `exe.txt` 顯示成 `txt.exe`、
 #    讓一段話看起來是另一段(Trojan Source,CVE-2021-42574)—— 優化計畫書 §5.3 ⑧。
-_INVISIBLE = re.compile("[‪-‮⁦-⁩​-‍﻿]")
+# 🔴 原本的黑名單漏了 LRM / RLM / ALM(U+200E、200F、061C)、U+2060–2064、標籤字元(U+E0020–E007F)、
+#    soft hyphen …… 而且「事由至少 10 字」可以用 10 個韓文填充字(U+3164)湊滿 —— 稽核列上看到的是一片空白。
+#    改成:Unicode 類別 **`Cf`(格式字元)全部**,外加幾個類別不是 `Cf` 但畫面上是空白的字。
+#    清單由執行環境的 `unicodedata` 算出(不手抄):Python 升版帶來新的 `Cf` 會自動擋,
+#    `tests/test_review_t17.py::test_every_format_character_is_treated_as_invisible` 盯著。
+# ⚠ 代價:emoji 的 ZWJ 組合(👨‍👩‍👧)與需要 ZWNJ 的文字會被拒 —— 原本就拒(U+200D 在舊清單裡),不是新的限制。
+_BLANK_LOOKING = (
+    0x115F, 0x1160, 0x3164, 0xFFA0,   # 韓文填充字(Lo)
+    0x2800,                           # 點字空白(So)
+    0x2028, 0x2029,                   # 行 / 段分隔(Zl / Zp):不是一般換行,複製貼上時會讓顯示錯行
+)
+
+
+def _invisible_pattern() -> re.Pattern[str]:
+    """把所有 `Cf` 與 `_BLANK_LOOKING` 編成一個字元類別(啟動時算一次,約 0.15 秒)。"""
+    cps = {c for c in range(sys.maxunicode + 1) if unicodedata.category(chr(c)) == "Cf"}
+    cps.update(_BLANK_LOOKING)
+    return re.compile("[" + "".join(re.escape(chr(c)) for c in sorted(cps)) + "]")
+
+
+_INVISIBLE = _invisible_pattern()
 
 
 class RecipientNotAvailable(BadRequest):
@@ -81,12 +104,12 @@ def pair_key(a: str, b: str) -> str:
 
 
 def strip_invisible(text: str | None) -> str:
-    """剔除雙向控制字元與零寬字元(T16c 顯示**姓名**時用;姓名來自平台名冊,不能拒收只能剔除)。"""
+    """剔除看不見的字(`_INVISIBLE`;T16c 顯示**姓名**時用;姓名來自平台名冊,不能拒收只能剔除)。"""
     return _INVISIBLE.sub("", text or "")
 
 
 def validate_body(body: str | None) -> str:
-    """內文:純文字、去頭尾空白後 1–2000 字;C0 控制字元、雙向控制字元、零寬字元一律拒收。
+    """內文:純文字、去頭尾空白後 1–2000 字;C0 控制字元與看不見的字(`_INVISIBLE`)一律拒收。
 
     回傳: 去過頭尾空白的內文
     錯誤: BadRequest(400)—— `empty_field` / `field_too_long` / `invalid_characters`
@@ -174,12 +197,33 @@ def can_receive(session: Session, *, sender_sub: str, recipient_sub: str | None)
     return _recipient_problem(session, sender_sub=sender_sub, recipient_sub=recipient_sub) is None
 
 
+def lock_quota(session: Session, *, kind: str, sub: str) -> None:
+    """額度計數前,取「這個人、這一種額度」的交易鎖(PostgreSQL);其他資料庫不做事。
+
+    參數: kind — `send` / `message_query`;sub — 數誰的額度
+    副作用: PostgreSQL 上 `pg_advisory_xact_lock`,**交易結束(commit / rollback)自動放掉**
+    🔴 修 T17 複驗 #2:額度是「先數、再寫」,中間沒有鎖。同一個人同時送 N 個請求,每一個都數到同一個數字、
+       全部通過 —— 每小時 10 個新對話的上限用 40 個並發請求就繞過了。
+       計數與寫入在同一個交易裡(`session_scope`),所以鎖放掉時那一筆已經寫進去,下一個請求數得到它。
+    ⚠ 鍵 = `hashtext('cats-inbox:<kind>:<sub>')`(32 位元):不同人撞到同一個鍵只會讓兩人互等,不會放行。
+    ⚠ 只鎖**同一個人**:不同的人互不等待;同一個人的請求排隊 —— 一個人本來就不會同時寄很多封。
+    ⚠ SQLite(只用在測試)不取鎖:它沒有這個函式。並發行為只在真 PostgreSQL 上測
+      (`tests/test_review_t17.py::test_rate_check_serializes_per_sub_on_postgres`)。
+    """
+    if session.get_bind().dialect.name != "postgresql":
+        return
+    session.execute(sql_text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                    {"k": f"cats-inbox:{kind}:{sub}"})
+
+
 def _check_rate(session: Session, *, sub: str, new_thread: bool) -> None:
     """近一小時的額度(五條件 3)。**以資料庫計數** —— 重啟不歸零,多個容器也算同一份。
 
     錯誤: RateLimited(429);寫一行 log `rate_limited`(`sub` + `reason`)
     ⚠ 只數**已寫入的列**:被拒的嘗試(400 / 429)不佔額度。
+    🔴 先取鎖再數(`lock_quota`,T17 複驗 #2)。
     """
+    lock_quota(session, kind="send", sub=sub)
     since = _now() - RATE_WINDOW
     if new_thread:
         opened = session.scalar(
@@ -466,6 +510,41 @@ def grant_auto_sender_if_qualified(session: Session, sub: str) -> bool:
         return False
     grant_role(session, sub, ROLE_SENDER, granted_by=AUTO_SENDER_GRANTED_BY)
     return True
+
+
+def revoke_sender_from_shared(session: Session, *, sub: str | None = None) -> list[str]:
+    """名冊上是**共用帳號**、卻有**啟用中** `sender` 的人 → 停用那一列。
+
+    參數: sub — 給值只看這一個人(登入時);None 看全部(名冊寫入後)
+    回傳: 這一次停用了哪些 sub
+    副作用: UPDATE `user_role.enabled = false`(每人一列);每停一列寫一行 log `role_auto_disabled`
+    🔴 修 T17 複驗 #1「共用帳號只收不寄」沒有落實:自動授 `sender` 只看**授的當下**;
+       之後名冊把他標成共用,沒有任何東西收回(後台逐人按鈕也授得出去,0.1.8 起就可以)。
+       這裡是自動授 `sender` 的另一半:**名冊說是共用 → 角色列就不得是啟用的 `sender`**。
+    🔴 改的是角色列,不是在授權時讀名冊 —— 授權只看本地角色(計畫書 §3.2;
+       `tests/test_directory.py::test_directory_never_read_in_authz_path` 守著)。角色列說實話,
+       後台列表、導覽列的「寫信」、每一支寄信路由的 403 就全部跟著對。
+    ⚠ **停用,不刪除**:列留著,`grant_role` 與自動補授就不會把它長回來(與五條件 (2) 同一個機制);
+      日後名冊不再標他共用,要由管理員明確重新啟用。
+    ⚠ 不受 `INBOX_AUTO_GRANT_SENDER` 影響:關掉的是「自動給」,不是「共用帳號不可寄」。
+    """
+    from app.authz import ROLE_SENDER
+    from app.models import UserRole
+
+    stmt = (select(UserRole)
+            .join(DirectoryPerson, DirectoryPerson.sub == UserRole.sub)
+            .where(UserRole.role == ROLE_SENDER, UserRole.enabled.is_(True),
+                   DirectoryPerson.shared.is_(True))
+            .order_by(UserRole.sub))
+    if sub is not None:
+        stmt = stmt.where(UserRole.sub == sub)
+    revoked = []
+    for row in session.scalars(stmt).all():
+        row.enabled = False
+        revoked.append(row.sub)
+        log_event("role_auto_disabled", sub=row.sub, role=ROLE_SENDER, reason="shared_account")
+    session.flush()
+    return revoked
 
 
 def backfill_auto_sender(session: Session) -> int:

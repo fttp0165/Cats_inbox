@@ -193,7 +193,11 @@ def test_dock_without_session_goes_silent_login_with_prompt_none(app_client, cap
     assert q.get("prompt") == "none", "🔴 窗內只能靜默登入:帳密表單不得出現在 iframe 裡"
     assert q.get("scope") == "openid"
     assert q["state"].startswith("s.")
-    assert _cookie_line(r, "inbox_oidc_tx_silent"), "靜默登入的交易要另一個 cookie"
+    # T17 複驗 #4:交易 cookie 依 state 分槽(`inbox_oidc_tx_silent_<state 雜湊>`),同時開兩個窗才不會互相踢掉。
+    #   ⚠ 原斷言寫死單一名稱 `inbox_oidc_tx_silent`;改的是預期的名稱,「另一個 cookie、不碰一般登入的」不變。
+    from app.silent_login import tx_cookie_name
+
+    assert _cookie_line(r, tx_cookie_name(q["state"])), "靜默登入的交易要另一個 cookie(依 state 分槽)"
     assert _cookie_line(r, "inbox_oidc_tx") is None, "🔴 不得覆蓋一般登入的交易 cookie"
     out = capsys.readouterr().out
     assert '"prompt": "none"' in out or '"prompt":"none"' in out

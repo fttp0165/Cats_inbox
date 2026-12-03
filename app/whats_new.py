@@ -25,7 +25,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from app.authz import CAP_MANAGE_ROLES, CAP_READ_OWN, capabilities_of
+from app.authz import (
+    CAP_AUDIT_MESSAGES,
+    CAP_MANAGE_ROLES,
+    CAP_READ_OWN,
+    CAP_SEND_MESSAGE,
+    capabilities_of,
+)
 
 # cookie 名稱。屬性(Path / HttpOnly / Secure / SameSite)一律沿用 session cookie 那一組
 # (`SessionStore.cookie_kwargs`,契約 §4.10),不在這裡另訂一套。
@@ -59,6 +65,18 @@ class Release:
 
 # 🔴 由新到舊。新的一版加在**最前面**。
 RELEASES: tuple[Release, ...] = (
+    Release(
+        version="0.2.0",
+        date="2026-12-03",
+        notes=(
+            Note(CAP_SEND_MESSAGE, "可以寫信給同事了:按導覽列的「寫信」,輸入帳號或姓名找人。"
+                                   "對方的回覆會出現在「對話」,同一個人的往來排成一串。"),
+            Note(CAP_READ_OWN, "新增「對話」頁:同事寫給你的信都在這裡;收件匣裡的私訊可以按「開啟對話」。"),
+            Note(CAP_READ_OWN, "管理員可依程序查閱訊息:每次查閱都必須填寫事由,並留下無法修改的紀錄。"),
+            Note(CAP_AUDIT_MESSAGES, "角色後台右上新增「訊息查詢」:每次必填事由,每小時最多 30 次;"
+                                     "所有管理員都看得到彼此的查詢紀錄。"),
+        ),
+    ),
     Release(
         version="0.1.8",
         date="2026-12-03",
