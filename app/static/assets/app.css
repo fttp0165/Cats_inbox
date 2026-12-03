@@ -128,6 +128,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .msg-card.is-read .msg-subject { color: var(--ink-soft); font-weight: 600; }
 .ann-card.is-unread::before { background: var(--amber); }
 .msg-meta { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; margin-bottom: .45rem; }
+/* T28:私訊寄件人;名冊查不到時是 36 字的 sub —— break-all 免得手機寬橫向捲動 */
+.msg-sender { color: var(--ink-soft); font-size: .85rem; word-break: break-all; }
 .msg-subject { font-size: 1.02rem; font-weight: 700; margin: 0 0 .3rem; }
 .msg-body {
   margin: 0; color: var(--ink-soft); font-size: .925rem; line-height: 1.6;

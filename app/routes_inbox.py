@@ -23,8 +23,10 @@ import uuid
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from sqlalchemy import select
 
-from app.templating import make_templates, nav_context
+from app.models import CATEGORY_DIRECT, DirectoryPerson
+from app.templating import account_label, make_templates, nav_context
 from app.authz import (
     CAP_READ_OWN,
     Forbidden,
@@ -100,6 +102,30 @@ def _serialize(msg) -> dict:
         #    輸出與輸入必須對稱,見 `app/validation.py::iso_utc`。
         "read_at": iso_utc(msg.read_at),
         "created_at": iso_utc(msg.created_at),
+    }
+
+
+def _sender_labels(session, rows) -> dict[str, str]:
+    """收件匣頁的人對人訊息 → `{sender_sub: "帳號 · 中文名 English"}`(T28)。
+
+    參數: session — DB session;rows — 這一頁的 Message 列
+    回傳: dict;名冊查不到的 sub 不在裡面(呼叫方退回顯示完整 `sub`)
+    副作用: 一次 SELECT `directory_person`(`IN` 查詢,不逐則查)
+
+    🔴 **只認平台名冊,不退回 `app_user.display_name`**:姓名本人可在 Keycloak 帳號頁自改,
+       帳號不行(優化計畫書 §5.3 ④「一律並列帳號」)—— 只有姓名的標示可以冒充別人,`sub` 不能。
+    🔴 系統訊息不查:`system` 的 `sender_sub` 恆為空,來源以 `source_app` 標示。
+    """
+    subs = {m.sender_sub for m in rows if m.category == CATEGORY_DIRECT and m.sender_sub}
+    if not subs:
+        return {}
+    people = session.scalars(select(DirectoryPerson).where(DirectoryPerson.sub.in_(subs)))
+    return {
+        p.sub: account_label(p.username, p.name_zh, p.name, p.sub)
+        for p in people
+        # 🔴 名冊列在、但**帳號空白** → 讓呼叫方退回 sub(與查不到同一個答案)。
+        #    不能只顯示姓名:姓名可自改,沒有帳號並列就能冒充別人。
+        if p.username
     }
 
 
@@ -187,9 +213,10 @@ def build_inbox_router(*, settings) -> APIRouter:
         回傳: 200 HTML
         副作用: 無(只讀)
 
-        🔴 **階段一零人名**:模板拿到的每一筆都只有 `source_app`,
-           連 `sender_sub` 都沒有(見 `_serialize` 的說明);
+        🔴 **系統通知零人名**:系統通知只有 `source_app`,連 `sender_sub` 都沒有(見 `_serialize`);
            公告那一區同樣不帶 `author_sub`(見 `serialize_announcement`)。
+           ⚠ T28 起**人對人訊息**多一個頁面專用的 `sender_label`(名冊的帳號 + 姓名,查不到則 `sub`),
+           只進本頁 context、不進 API(見 `_sender_labels`)。
         ⚠ 未登入時這一頁是 **401**,不是導向 IdP —— 導向要等 T12 的入口整合
            決定「深層頁未登入該怎麼辦」(契約對 upload-program 的核准偏離
            只涵蓋**首頁本身**,不涵蓋深層頁)。
@@ -206,7 +233,15 @@ def build_inbox_router(*, settings) -> APIRouter:
         nav = nav_context(roles, active="inbox")
         with session_scope() as session:
             rows = list_messages(session, recipient_sub=sub)
-            items = [_serialize(m) for m in rows]
+            labels = _sender_labels(session, rows)
+            items = []
+            for m in rows:
+                item = _serialize(m)
+                # 🔴 T28:寄件人標示**只進頁面 context**,不進 `_serialize`(API 刻意不輸出
+                #    `sender_sub` 與姓名;要不要露出屬 T16a)。
+                if m.category == CATEGORY_DIRECT:
+                    item["sender_label"] = labels.get(m.sender_sub) or m.sender_sub
+                items.append(item)
             unread = count_unread(session, recipient_sub=sub)
             announcements = [
                 serialize_announcement(a, read)
@@ -224,8 +259,9 @@ def build_inbox_router(*, settings) -> APIRouter:
                 ),
                 **nav,
                 "base_path": settings.base_path,
-                # 🔴 刻意傳 `sub` 而不是姓名:待開通頁已經是這個做法(契約 §4.3),
-                #    而收件匣頁**不顯示任何人名**(§4.2a L1、DI-3 未裁決)。
+                # 刻意傳 `sub` 而不是姓名:待開通頁已經是這個做法(契約 §4.3)。
+                # ⚠ 原註「收件匣頁不顯示任何人名(§4.2a L1、DI-3 未裁決)」隨契約 v4.0 §4.2 失效(T08e);
+                #   T28 起人對人訊息顯示寄件人(名冊帳號 + 姓名)。
                 "sub": sub,
                 # T08d:「標為已讀」表單要帶 CSRF(少了它每一次按都 403,看起來像權限壞了)
                 "csrf_token": csrf_token_for(request),

@@ -76,15 +76,29 @@ def identity_label(session) -> dict | None:
     """
     if session is None:
         return None
-    names = [n for n in (session.name_zh, session.name) if n]
+    text = account_label(session.username, session.name_zh, session.name, session.sub)
+    return {"text": text, "sub": session.sub}
+
+
+def account_label(username: str | None, name_zh: str | None, name: str | None, sub: str) -> str:
+    """一個人的顯示字串 `帳號 · 中文名 English name`(頁尾的登入身分與收件匣的寄件人共用)。
+
+    參數: username / name_zh / name — 可為空;sub — 一律有
+    回傳: str;缺的部分略過,帳號與姓名都沒有 → 退回 `sub`
+    副作用: 無
+
+    T28 起抽成純函式:頁尾(T08e)與收件匣的私訊寄件人用**同一個格式**,不各寫一套。
+    ⚠ 中文名與英文名相同時只印一次(有的帳號 firstName/lastName 就填中文)。
+    🔴 呼叫方傳進來的姓名必須來自可信來源(本人登入 token 或平台名冊);
+       本函式不判斷可信度,只排版。
+    """
+    names = [n for n in (name_zh, name) if n]
     if len(names) == 2 and names[0] == names[1]:
         names = names[:1]
     shown = " ".join(names)
-    if session.username and shown:
-        text = f"{session.username} · {shown}"
-    else:
-        text = session.username or shown or session.sub
-    return {"text": text, "sub": session.sub}
+    if username and shown:
+        return f"{username} · {shown}"
+    return username or shown or sub
 
 
 def _identity_context(request) -> dict:

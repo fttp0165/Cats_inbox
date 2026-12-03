@@ -282,6 +282,123 @@ def test_inbox_page_has_no_personal_names(app_client, db_session):
         assert "sender_sub" not in item, "🔴 回應輸出了 sender_sub(見 _serialize 的說明)"
 
 
+# ═══════════════════════════════════════════════════════════════════
+# T28 🔴 人對人訊息永不標成「系統」(M6 前置,隨 0.1.6 先上)
+#    要比 M6 早一版上:從 0.2.0 回滾到舊映像時,舊映像得認得 direct。
+# ═══════════════════════════════════════════════════════════════════
+
+SENDER_SUB = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+def _make_direct(session, *, recipient: str, sender: str, subject: str):
+    """造一則人對人訊息(fixture 假資料;寫入路徑是 T16a 的事,本任務只測顯示)。"""
+    from app.models import CATEGORY_DIRECT, Message
+
+    row = Message(
+        id=uuid.uuid4(), recipient_sub=recipient, sender_sub=sender,
+        category=CATEGORY_DIRECT, subject=subject, body="測試內容",
+        source_app=None, is_read=False, created_at=datetime.now(timezone.utc),
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _card(html: str, subject: str) -> str:
+    """取出含指定主旨的那一張訊息卡片(只看那一則,不被頁面其他字干擾)。"""
+    main = html.split("<main", 1)[1].split("</main>", 1)[0]
+    cards = [c for c in main.split('<li class="msg-card')[1:] if subject in c]
+    assert len(cards) == 1, f"前置:應恰有一張主旨為 {subject!r} 的卡片,實得 {len(cards)}"
+    return cards[0].split("</li>", 1)[0]
+
+
+def test_direct_message_is_never_labelled_system(app_client, db_session):
+    """`direct` 訊息:卡片沒有「系統」;有「私訊」與寄件人的帳號 + 中英文名。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name_zh="測寄件", name="Test Sender"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨甲")
+    _make_message(db_session, recipient=SELF_SUB, subject="系統主旨乙", source_app=None)
+    db_session.commit()
+
+    r = http.get("/inbox/")
+    assert r.status_code == 200
+    card = _card(r.text, "私訊主旨甲")
+    assert "系統" not in card, "🔴 人對人訊息被標成「系統」(inbox.html 的來源徽章沒有依 category 分支)"
+    assert "私訊" in card
+    assert "tsender · 測寄件 Test Sender" in card, "缺寄件人標示(帳號 · 中文名 English,與頁尾同格式)"
+    # 系統訊息照舊:沒有 source_app → 「系統」
+    assert "系統" in _card(r.text, "系統主旨乙")
+
+
+def test_direct_sender_not_in_directory_shows_sub_not_cached_name(app_client, db_session):
+    """名冊查不到寄件人 → 顯示完整 `sub`;🔴 不退回 `app_user.display_name`。
+
+    姓名本人可在 Keycloak 自改、帳號不行(優化計畫書 §5.3 ④):只有姓名的標示可以冒充別人。
+    """
+    from app.models import AppUser
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(AppUser(sub=SENDER_SUB, display_name="冒充的名字"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨丙")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨丙")
+    assert SENDER_SUB in card, "名冊查不到時應顯示完整 sender_sub"
+    assert "冒充的名字" not in card, "🔴 名冊查不到時退回了可自改的顯示名稱"
+    assert "系統" not in card
+
+
+def test_direct_sender_in_directory_without_username_shows_sub(app_client, db_session):
+    """名冊列在但帳號空白 → 顯示 `sub`,🔴 不只顯示姓名(姓名可自改,沒有帳號並列就能冒充)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="", name="只有姓名"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨己")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨己")
+    assert SENDER_SUB in card
+    assert "只有姓名" not in card
+
+
+def test_direct_sender_label_is_escaped(app_client, db_session):
+    """寄件人姓名含 HTML 字元 → 頁面上是跳脫後的文字(stored XSS 是本系統第一風險)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name="<b>x</b>"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨丁")
+    db_session.commit()
+
+    card = _card(http.get("/inbox/").text, "私訊主旨丁")
+    assert "<b>x</b>" not in card
+    assert "&lt;b&gt;x&lt;/b&gt;" in card
+
+
+def test_direct_message_api_still_has_no_sender_or_names(app_client, db_session):
+    """API 不動:`direct` 訊息的列表項目仍不輸出 `sender_sub` 與姓名類欄位(露出寄件人屬 T16a)。"""
+    from app.models import DirectoryPerson
+
+    http, transport = app_client
+    _login(http, transport)
+    db_session.add(DirectoryPerson(sub=SENDER_SUB, username="tsender", name="Test Sender"))
+    _make_direct(db_session, recipient=SELF_SUB, sender=SENDER_SUB, subject="私訊主旨戊")
+    db_session.commit()
+
+    api = http.get("/inbox/api/v1/messages")
+    assert api.status_code == 200
+    assert SENDER_SUB not in api.text and "tsender" not in api.text and "Test Sender" not in api.text
+    for item in api.json()["items"]:
+        assert not [k for k in item if "name" in k.lower() or k.startswith("sender")]
+
+
 def test_inbox_page_has_zero_external_resources(app_client):
     """收件匣頁不得引用任何外部主機的資源(契約 §4.10 禁外部 CDN)。"""
     http, transport = app_client
