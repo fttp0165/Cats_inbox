@@ -61,4 +61,7 @@ ENV FORWARDED_ALLOW_IPS=172.16.0.0/12
 #    但 gateway 一律連不上(這種錯的症狀是 502,而容器 healthy)。
 # T21:`--no-access-log` —— uvicorn 內建的 access log 不是 JSON,且記下完整 URL
 #   (callback 的 code / state、front-channel 的 sid);改由 `app/main.py::_access_log` 記(只記路徑)。
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
+# T27:`--log-config app/log_config.json` —— uvicorn 自己的 log(啟動 / 關閉、未處理例外)也改成
+#   單行 JSON 寫 stdout(formatter 在 `app/logjson.py`);例外只記型別與位置,不記訊息與 traceback 文字。
+#   ⚠ 設定檔裡 `uvicorn.access` 也是靜音的:即使有人拿掉 `--no-access-log`,完整 URL 仍不會進 log。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--log-config", "app/log_config.json"]

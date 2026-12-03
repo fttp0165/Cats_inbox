@@ -122,3 +122,167 @@ def test_dockerfile_disables_uvicorn_access_log_and_sets_trusted_proxies():
     cmd = next(ln for ln in text.splitlines() if ln.startswith("CMD"))
     assert "--no-access-log" in cmd, cmd
     assert re.search(r"^ENV FORWARDED_ALLOW_IPS=\S+", text, re.M), "缺 ENV FORWARDED_ALLOW_IPS"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. T27:uvicorn 自己的 log(啟動 / 關閉 / 未處理例外)也是單行 JSON
+# ═══════════════════════════════════════════════════════════════════
+# 緣由:D09 在 VM 上看到 `INFO:     Uvicorn running on http://0.0.0.0:8080` —— T21 只接管了 access log
+#       與 `log_event`,`uvicorn.error` 仍是純文字,未處理例外則是多行 traceback(含例外訊息)。
+def _record(name, level, msg, args=None, exc_info=None):
+    import logging
+
+    return logging.LogRecord(name, level, __file__, 1, msg, args, exc_info)
+
+
+def _formatted(record) -> dict:
+    from app.logjson import JsonFormatter
+
+    line = JsonFormatter().format(record)
+    assert "\n" not in line, line
+    return json.loads(line)
+
+
+def test_json_formatter_server_message_has_ts_level_event():
+    """uvicorn 的一般訊息:`ts`(與 `log_event` 同形狀)、`level`、`event=server`、`msg`。"""
+    import logging
+
+    e = _formatted(_record("uvicorn.error", logging.INFO, "Uvicorn running on %s://%s:%d",
+                           ("http", "0.0.0.0", 8080)))
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+00:00", e.get("ts", "")), e
+    assert e["level"] == "info" and e["event"] == "server", e
+    assert e["msg"] == "Uvicorn running on http://0.0.0.0:8080", e
+
+
+def test_json_formatter_exception_keeps_type_and_place_not_message():
+    """未處理例外:只記 `exc_type` 與 `where`(最內層落在 `app/` 的那一格),🔴 不記例外訊息與 traceback 文字。"""
+    import logging
+    import sys
+
+    from app.directory import org_label_for
+
+    class Boom(dict):
+        def __contains__(self, key):  # 例外從這裡拋出,但最內層的 app/ 框架是 org_label_for
+            raise RuntimeError(SENTINEL)
+
+    try:
+        org_label_for(["/org/x"], Boom())
+    except RuntimeError:
+        exc_info = sys.exc_info()
+    e = _formatted(_record("uvicorn.error", logging.ERROR, "Exception in ASGI application\n",
+                           exc_info=exc_info))
+    assert e["event"] == "unhandled_exception" and e["level"] == "error", e
+    assert e["exc_type"] == "RuntimeError", e
+    assert re.fullmatch(r"app/directory\.py:\d+", e.get("where", "")), e
+    assert SENTINEL not in json.dumps(e, ensure_ascii=False), e
+    assert "Traceback" not in json.dumps(e), e
+
+
+def test_json_formatter_unwraps_single_exception_group():
+    """anyio / Starlette 可能把例外包成只有一個成員的 ExceptionGroup:記裡面那一個的型別,一樣不記訊息。"""
+    import logging
+
+    try:
+        raise ExceptionGroup("wrapped", [KeyError(SENTINEL)])
+    except ExceptionGroup as exc:
+        group = exc
+    e = _formatted(_record("uvicorn.error", logging.ERROR, "Exception in ASGI application\n",
+                           exc_info=(type(group), group, group.__traceback__)))
+    assert e["exc_type"] == "KeyError", e
+    assert SENTINEL not in json.dumps(e, ensure_ascii=False), e
+
+
+def test_json_formatter_never_prints_access_or_third_party_messages():
+    """🔴 `uvicorn.access` 的訊息帶完整 URL(callback 的 code / state);第三方套件的訊息不受本專案控制 —— 都不記 msg。"""
+    import logging
+
+    access = _formatted(_record("uvicorn.access", logging.INFO, '%s - "%s %s HTTP/%s" %d',
+                                ("10.0.0.9:5555", "GET", f"/inbox/oidc/callback?code={SENTINEL}", "1.1", 200)))
+    third = _formatted(_record("httpx", logging.WARNING, "HTTP Request: %s", (f"https://idp/?q={SENTINEL}",)))
+    for e in (access, third):
+        text = json.dumps(e, ensure_ascii=False)
+        assert SENTINEL not in text and "10.0.0.9" not in text, e
+        assert "msg" not in e, e
+    assert third["logger"] == "httpx" and third["level"] == "warning", third
+
+
+def test_log_config_routes_to_stdout_and_silences_access_log():
+    """設定檔:寫 stdout(uvicorn 預設 stderr)、`uvicorn.access` 不掛 handler 也不往上傳、root 只收 WARNING 以上。"""
+    import importlib
+
+    cfg = json.loads((ROOT / "app" / "log_config.json").read_text(encoding="utf-8"))
+    factory = next(iter(cfg["formatters"].values()))["()"]
+    module, _, attr = factory.rpartition(".")
+    assert getattr(importlib.import_module(module), attr), factory
+    assert all(h.get("stream") == "ext://sys.stdout" for h in cfg["handlers"].values()), cfg["handlers"]
+    access = cfg["loggers"]["uvicorn.access"]
+    assert access.get("handlers") == [] and access.get("propagate") is False, access
+    assert cfg["root"]["level"] == "WARNING", cfg["root"]
+    # 預設 True 會把設定當下已存在的 logger(如 asyncio)整個靜音 —— 它們的錯誤就看不到了
+    assert cfg.get("disable_existing_loggers") is False, cfg.get("disable_existing_loggers")
+
+
+def test_dockerfile_uses_json_log_config():
+    """映像的 CMD 帶 `--log-config`,指向存在的設定檔;`--no-access-log` 仍保留。"""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    cmd = json.loads(next(ln for ln in text.splitlines() if ln.startswith("CMD"))[len("CMD"):].strip())
+    assert "--log-config" in cmd, cmd
+    path = cmd[cmd.index("--log-config") + 1]
+    assert (ROOT / path).is_file(), path
+    assert "--no-access-log" in cmd, cmd
+
+
+def test_real_uvicorn_writes_only_json_lines():
+    """端對端:真的起 uvicorn(帶本專案的 log 設定)→ 打一次會拋例外的路由 → 關閉。
+
+    🔴 stdout 與 stderr 的**每一行**都必須是 JSON;例外訊息裡的哨兵不得出現在任何一行。
+    ⚠ 用 `tests/crash_app.py`(不連資料庫)—— 這裡驗的是 log 設定,不是正式 app。
+    """
+    import os
+    import signal
+    import socket
+    import subprocess
+    import sys
+    import time
+
+    import httpx
+
+    from tests.crash_app import SENTINEL as CRASH_SENTINEL
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "tests.crash_app:app", "--host", "127.0.0.1",
+         "--port", str(port), "--no-access-log", "--log-config", "app/log_config.json"],
+        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                r = httpx.get(f"http://127.0.0.1:{port}/boom", timeout=2)
+                break
+            except httpx.TransportError:
+                assert proc.poll() is None, proc.communicate()
+                assert time.monotonic() < deadline, "uvicorn 15 秒內沒有起來"
+                time.sleep(0.2)
+        assert r.status_code == 500, r.status_code
+    finally:
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=15)
+
+    lines = [ln for ln in (out + err).splitlines() if ln.strip()]
+    for ln in lines:
+        e = json.loads(ln)  # 不是 JSON 就在這裡炸,訊息就是那一行
+        assert {"ts", "level", "event"} <= e.keys(), ln
+    assert CRASH_SENTINEL not in out + err, "🔴 例外訊息進了 log"
+    events = [json.loads(ln) for ln in lines]
+    msgs = [e.get("msg", "") for e in events if e["event"] == "server"]
+    assert any("Application startup complete" in m for m in msgs), msgs
+    assert any("Finished server process" in m for m in msgs), msgs
+    crash = [e for e in events if e["event"] == "unhandled_exception"]
+    assert len(crash) == 1 and crash[0]["exc_type"] == "RuntimeError", crash
+    assert re.fullmatch(r"tests/crash_app\.py:\d+", crash[0]["where"]), crash
+    assert not err.strip(), f"log 應全部寫 stdout,stderr 卻有:{err!r}"
