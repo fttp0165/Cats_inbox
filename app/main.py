@@ -157,7 +157,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         router.include_router(build_inbox_router(settings=settings))
         # T16a / T16c:人對人站內信 —— 完整頁 `/t/…` 與浮動窗 `/dock/…`(同一組處理函式)
         router.include_router(build_direct_router(settings=settings))
-        router.include_router(build_announcements_router())
+        router.include_router(build_announcements_router(settings=settings))
         router.include_router(build_publish_page_router(settings=settings))
         router.include_router(build_business_router())
         router.include_router(build_admin_router(settings=settings))

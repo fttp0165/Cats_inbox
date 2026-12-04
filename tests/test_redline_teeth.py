@@ -149,6 +149,8 @@ _ALLOWED_LOG_FIELDS = {
     "want",
     # T35c:寄公告 Email 的**數字**(收件人數、已寄、失敗、略過、這一批的人數)。🔴 信箱、標題、內文、例外訊息不得進 log
     "recipients", "sent", "failed", "skipped", "size", "count",
+    # T35d:寄送紀錄的 id(整數,與 announcement_id 同類)
+    "run_id",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {

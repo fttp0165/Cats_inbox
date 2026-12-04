@@ -38,6 +38,11 @@
       ],
       "title": "Ends At"
      },
+     "send_email": {
+      "default": false,
+      "title": "Send Email",
+      "type": "boolean"
+     },
      "starts_at": {
       "anyOf": [
        {

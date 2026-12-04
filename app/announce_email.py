@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 import smtplib
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 
@@ -254,11 +254,12 @@ def _close(conn) -> None:
 
 
 def deliver(run_id: int, *, mail: MailConfig, link: str, settings_link: str, smtp_factory=None,
-            now: datetime) -> None:
+            now: datetime | None = None) -> None:
     """寄一筆寄送紀錄(在背景執行;T35d 以 `BackgroundTasks` 呼叫)。
 
     參數: run_id — `start_run()` 的回傳;mail — 寄件設定;link / settings_link — 信裡的兩個網址;
-          smtp_factory — `(host, port, helo) -> 連線`(測試注入);now — 完成時間
+          smtp_factory — `(host, port, helo) -> 連線`(測試注入);
+          now — 完成時間(測試注入;沒給 = 寄完那一刻。T35d 由背景工作呼叫,排程當下的時間不是完成時間)
     回傳: 無
     副作用: 連 SMTP relay;UPDATE 那一列寄送紀錄;寫 log(只有 id 與數字)
 
@@ -314,5 +315,34 @@ def deliver(run_id: int, *, mail: MailConfig, link: str, settings_link: str, smt
         run = s.get(AnnouncementEmailRun, run_id)
         run.sent, run.failed = sent, failed
         run.status = EMAIL_RUN_DONE
-        run.finished_at = now
+        run.finished_at = now or datetime.now(timezone.utc)
     log_event("announcement_email_done", announcement_id=announcement_id, sent=sent, failed=failed)
+
+
+def deliver_in_background(run_id: int, **kwargs) -> None:
+    """`BackgroundTasks` 實際呼叫的入口:`deliver()` 外面包一層「出事也不洩漏、不卡在寄送中」。
+
+    參數: 同 `deliver()`
+    回傳: 無
+    副作用: 同 `deliver()`;出例外時把那一列標成 `interrupted` 並 log `announcement_email_crashed`
+
+    🔴 為什麼要包:背景工作丟出的例外由伺服器記下**完整訊息與追蹤**,而組信、讀資料庫的例外訊息
+       可能帶著標題或信箱(紅線 ⑤)。這裡只記例外**類別名**。
+    🔴 標 `interrupted` 而不是留在 `sending`:狀態頁才不會永遠顯示「寄送中」;
+       已寄出的批次照樣不補寄(不知道誰收到了)。
+    """
+    from app.db import session_scope
+    from app.oidc import log_event
+
+    try:
+        deliver(run_id, **kwargs)
+    except Exception as exc:                # noqa: BLE001 —— 背景工作的最後一道防線
+        log_event("announcement_email_crashed", run_id=run_id, error=type(exc).__name__)
+        try:
+            with session_scope() as s:
+                s.execute(update(AnnouncementEmailRun)
+                          .where(AnnouncementEmailRun.id == run_id,
+                                 AnnouncementEmailRun.status == EMAIL_RUN_SENDING)
+                          .values(status=EMAIL_RUN_INTERRUPTED, finished_at=datetime.now(timezone.utc)))
+        except Exception as exc2:           # noqa: BLE001 —— 資料庫也壞了:啟動時的 mark_interrupted 會補
+            log_event("announcement_email_crashed", run_id=run_id, error=type(exc2).__name__)

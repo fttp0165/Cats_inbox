@@ -27,9 +27,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
+from sqlalchemy import select
 
 from app.templating import make_templates, nav_context
 from app.authz import (
@@ -38,8 +39,16 @@ from app.authz import (
     require_capability,
 )
 from app.csrf import csrf_token_for, require_csrf
+from app.announce_email import (
+    deliver_in_background,
+    mail_config,
+    scope_label,
+    select_recipients,
+    start_run,
+)
 from app.db import session_scope
-from app.models import AUDIENCE_ALL, AUDIENCES
+from app.directory import last_sync
+from app.models import AUDIENCE_ALL, AUDIENCES, Announcement, AnnouncementEmailRun
 from app.oidc import log_event
 from app.deps import resolve_session
 from app.repo import (
@@ -69,6 +78,13 @@ TITLE_MAX = 255
 FORM_TZ = timezone(timedelta(hours=8))
 FORM_TZ_LABEL = "台北時間(UTC+8)"
 
+# T35d:勾了「同時寄 Email」的公告,生效時間最多只能比現在晚這麼多(表單填寫與兩邊時鐘差的寬限)。
+# 🔴 本服務沒有排程器:排在未來的公告若也勾寄信,信會在**發布當下**寄出,而公告要到之後才看得到 ——
+#    收件人點信裡的連結會找不到那則公告。所以直接 400(計畫書 §3.1 ③)。
+SCHEDULE_GRACE = timedelta(seconds=60)
+# 名冊超過這麼多天沒同步,發布頁提醒(計畫書 §3.7 緩解 1:信箱與部門是名冊副本,有空窗期)
+STALE_SYNC_DAYS = 7
+
 
 class PublishRequest(BaseModel):
     """發布公告的請求。
@@ -87,6 +103,9 @@ class PublishRequest(BaseModel):
     audience: str = AUDIENCE_ALL
     starts_at: str | None = None
     ends_at: str | None = None
+    # T35d:同時寄 Email(只寄 CB、HY)。🔴 `StrictBool`:只有 JSON 的 true / false 算數,
+    #    `"yes"`、`"false"`、`1` 一律 422 —— 寬鬆轉型會讓字串 `"false"` 被當成「要寄」。
+    send_email: StrictBool = False
 
 
 def serialize_announcement(ann, is_read: bool) -> dict:
@@ -117,13 +136,18 @@ def serialize_announcement(ann, is_read: bool) -> dict:
 def _validate_and_create(
     *, author_sub: str, title: str, body: str, audience: str,
     starts_at_raw: str | None, ends_at_raw: str | None,
-) -> str:
-    """驗值 → 建立公告 → 回傳 id。**API 與表單共用這一條路。**
+    send_email: bool = False, mail=None,
+) -> tuple[str, int | None]:
+    """驗值 → 建立公告(+ 寄送紀錄)→ 回傳 id。**API 與表單共用這一條路。**
 
-    參數: `*_raw` 為**帶時區**的 ISO 8601 字串(表單那邊已先補上位移)
-    回傳: 新公告的 id(字串)
-    副作用: INSERT 一列 `announcement`
+    參數: `*_raw` 為**帶時區**的 ISO 8601 字串(表單那邊已先補上位移);
+          send_email — 發布人勾了「同時寄 Email」;mail — `mail_config()` 通過的設定,沒設定為 None
+    回傳: (新公告的 id 字串, 寄送紀錄 id 或 None)
+    副作用: INSERT 一列 `announcement`;勾選時**同一個交易**再 INSERT 一列 `announcement_email_run`
     錯誤: 任何值不合法 → BadRequest(400),且**不寫入任何東西**
+
+    🔴 T35d:寄送紀錄與公告同一次 commit。分兩次的話,中間任何一步失敗會留下
+       「有公告、沒紀錄」(沒寄而發布人以為寄了)或「有紀錄、沒公告」兩種半套狀態。
 
     🔴 **抽成一處而不是各寫一份。** 兩份各驗一半的話,兩邊遲早會漂移,
        而**漂移之後寬的那一邊贏** —— 攻擊者只會走那一邊。
@@ -136,13 +160,21 @@ def _validate_and_create(
 
     starts_at = parse_aware_datetime(starts_at_raw, field="starts_at") if starts_at_raw else None
     ends_at = parse_aware_datetime(ends_at_raw, field="ends_at") if ends_at_raw else None
+    now = datetime.now(timezone.utc)
     if starts_at is None:
         # 沒給就是「現在起生效」。用資料庫預設會讓 starts_at 與比對用的
         # 「現在」來自兩個不同的時鐘,而差幾毫秒的症狀是**剛發布的公告
         # 第一次重新整理看不到**。
-        starts_at = datetime.now(timezone.utc)
+        starts_at = now
     if ends_at is not None and ends_at <= starts_at:
         raise BadRequest("invalid_window", "失效時間必須晚於生效時間")
+    if send_email:
+        # 🔴 誠實標示紅線:沒設定就 400,不收下公告再「靜靜地不寄」
+        if mail is None:
+            raise BadRequest("email_not_configured", "Email 未設定,無法同時寄 Email;請拿掉勾選再發布")
+        if starts_at > now + SCHEDULE_GRACE:
+            raise BadRequest("scheduled_email",
+                             "排程公告不能同時寄 Email(本服務沒有排程器);請拿掉勾選,或把生效時間留空")
 
     with session_scope() as session:
         row = create_announcement(
@@ -154,7 +186,58 @@ def _validate_and_create(
             ends_at=ends_at,
             audience=safe_audience,
         )
-        return str(row.id)
+        run_id = None
+        if send_email:
+            # 新公告不可能已有紀錄;`AlreadySent` 若真的出現就是程式錯,讓它 500 而不是寄第二次
+            run_id = start_run(session, announcement_id=row.id, actor_sub=author_sub, now=now)
+        return str(row.id), run_id
+
+
+def _mail_of(settings):
+    """`.env` 的四個 SMTP 變數 → `MailConfig`;沒設定或不合格回 None(原因在啟動時已 log)。"""
+    mail, _reason = mail_config(host=settings.smtp_host, port=settings.smtp_port,
+                                from_addr=settings.smtp_from, helo=settings.smtp_helo)
+    return mail
+
+
+def _schedule_delivery(background: BackgroundTasks, request: Request, *, settings, mail, run_id: int) -> None:
+    """把寄信排進背景工作(回應送出之後才跑;那時公告與寄送紀錄都已 commit)。
+
+    副作用: 無(只排工作)。`smtp_factory` 取 `app.state` 上的(測試注入假 SMTP),沒有就用預設的 smtplib。
+    ⚠ 信裡的連結用 `public_base_url`(對外網址),不用 `request.base_url` —— 後者在 gateway 之後是內部位址。
+    """
+    base = settings.public_base_url.rstrip("/") + settings.base_path.rstrip("/")
+    background.add_task(
+        deliver_in_background, run_id, mail=mail, link=f"{base}/", settings_link=f"{base}/settings",
+        smtp_factory=getattr(request.app.state, "smtp_factory", None),
+    )
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    """資料庫取回的時間視為 UTC(SQLite 不存時區;寫入端一律 UTC,與 `iso_utc` 同一個慣例)。"""
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _email_panel(mail) -> dict:
+    """發布頁勾選框旁的資訊:能不能寄、會寄幾人、名冊何時同步、是否太久沒同步。
+
+    副作用: 只讀資料庫
+    🔴 人數用 `select_recipients()` 算 —— 與真正寄的時候**同一個函式**,不另寫一份計數
+       (兩份會漂移,而頁面上的數字就會和實際寄出的對不上)。只回人數,**不回任何信箱**。
+    """
+    with session_scope() as s:
+        count = len(select_recipients(s).addresses)
+        run = last_sync(s)
+        synced_at = _as_utc(run.synced_at) if run is not None else None
+    stale_days = None
+    if synced_at is not None:
+        age = datetime.now(timezone.utc) - synced_at
+        if age > timedelta(days=STALE_SYNC_DAYS):
+            stale_days = age.days
+    return {"ready": mail is not None, "recipients": count, "synced_at": synced_at,
+            "stale_days": stale_days, "scope_label": scope_label()}
 
 
 def _form_time_to_iso(value: str | None) -> str | None:
@@ -180,17 +263,21 @@ def _form_time_to_iso(value: str | None) -> str | None:
     return f"{value.strip()}{offset[:3]}:{offset[3:]}"
 
 
-def build_announcements_router() -> APIRouter:
+def build_announcements_router(*, settings) -> APIRouter:
     """建立公告路由。
 
+    參數: settings — Settings 快照(T35d:SMTP 設定與對外網址)
     回傳: APIRouter(呼叫方負責加 `/inbox` 前綴)
     副作用: 無(只組 router)
     """
     router = APIRouter(prefix="/api/v1", tags=["announcements"])
+    mail = _mail_of(settings)
 
     @router.post("/announcements", status_code=201)
     def publish(
         payload: PublishRequest,
+        request: Request,
+        background: BackgroundTasks,
         identity=Depends(require_capability(CAP_PUBLISH_ANNOUNCEMENT)),
     ):
         """發布一則公告。
@@ -212,14 +299,19 @@ def build_announcements_router() -> APIRouter:
         sub, _roles = identity
         # 🔴 與表單走**同一條**驗證+建立路徑(`_validate_and_create`)。
         #    各寫一份的話兩邊會漂移,而**漂移之後寬的那一邊贏**。
-        announcement_id = _validate_and_create(
+        announcement_id, run_id = _validate_and_create(
             author_sub=sub, title=payload.title, body=payload.body,
             audience=payload.audience,
             starts_at_raw=payload.starts_at, ends_at_raw=payload.ends_at,
+            send_email=payload.send_email, mail=mail,
         )
         # log 只記 id、sub、事件類型 —— 🔴 標題與內容**不進 log**(本專案紅線)
         log_event("announcement_published", sub=sub, announcement_id=announcement_id)
-        return {"id": announcement_id}
+        if run_id is None:
+            return {"id": announcement_id}
+        _schedule_delivery(background, request, settings=settings, mail=mail, run_id=run_id)
+        # 「sending」= 已排進背景;結果看狀態頁(數字在寄完時寫回)
+        return {"id": announcement_id, "email": "sending"}
 
     @router.get("/announcements/active")
     def active(identity=Depends(require_capability(CAP_READ_OWN))):
@@ -317,6 +409,8 @@ def build_publish_page_router(*, settings) -> APIRouter:
     router = APIRouter(tags=["announcements-ui"])
     # T08c:共用的模板環境(`taipei` 過濾器只在 app/templating.py 登記一次)
     templates = make_templates()
+    # T35d:SMTP 設定在建 router 時檢查一次(設定是行程啟動時的快照,不會中途改變)
+    mail = _mail_of(settings)
 
     def _render(request, *, sub: str, roles, form: dict, error: str | None, status: int = 200):
         """算繪表單。
@@ -336,13 +430,16 @@ def build_publish_page_router(*, settings) -> APIRouter:
                 "error": error,
                 # 🔴 顯示本人的 `sub` 而非姓名(§4.2a L1、DI-3 未裁決)
                 "sub": sub,
+                # T35d:勾選框旁的人數與名冊同步時間(只有數字,沒有信箱)
+                "email": _email_panel(mail),
                 # T08c:導覽列依能力顯示入口
                 **nav_context(roles, active="publish"),
             },
             headers={"Cache-Control": "no-store"},
         )
 
-    _EMPTY = {"title": "", "body": "", "starts_at": "", "ends_at": ""}
+    # 🔴 `send_email` 預設 False:勾選框預設不勾(計畫書 §3.1 ①)
+    _EMPTY = {"title": "", "body": "", "starts_at": "", "ends_at": "", "send_email": False}
 
     @router.get("/announcements/new", include_in_schema=False, response_class=HTMLResponse)
     def new_form(
@@ -360,11 +457,14 @@ def build_publish_page_router(*, settings) -> APIRouter:
     @router.post("/announcements/new", include_in_schema=False)
     def submit(
         request: Request,
+        background: BackgroundTasks,
         title: str = Form(""),
         body: str = Form(""),
         audience: str = Form(AUDIENCE_ALL),
         starts_at: str = Form(""),
         ends_at: str = Form(""),
+        # T35d:勾選框送 `on`;沒勾(或停用)瀏覽器不送這個欄位。🔴 只有 `on` 算勾,其他值一律當沒勾
+        send_email: str = Form(""),
         _csrf=Depends(require_csrf),
         identity=Depends(require_capability(CAP_PUBLISH_ANNOUNCEMENT)),
     ):
@@ -383,15 +483,19 @@ def build_publish_page_router(*, settings) -> APIRouter:
         # 🔴 CSRF 由 `Depends(require_csrf)` 在**進到這裡之前**驗完(T10b)。
         #    原本寫在這裡的手動比對已移除 —— 手寫的版本只保護了「有人想到的」
         #    那個表單,而角色後台那兩個從 T05 就沒有(見 T10b dev-log)。
+        want_mail = send_email == "on"
         filled = {
             "title": title, "body": body,
             "starts_at": starts_at, "ends_at": ends_at,
+            # 400 重新算繪時保留勾選:否則他改完時間再送,信就默默不寄了
+            "send_email": want_mail,
         }
         try:
-            announcement_id = _validate_and_create(
+            announcement_id, run_id = _validate_and_create(
                 author_sub=sub, title=title, body=body, audience=audience,
                 starts_at_raw=_form_time_to_iso(starts_at),
                 ends_at_raw=_form_time_to_iso(ends_at),
+                send_email=want_mail, mail=mail,
             )
         except BadRequest as exc:
             # 🔴 具體訊息 + 回填已填的值。「發布失敗」四個字會讓使用者只能亂試。
@@ -403,6 +507,57 @@ def build_publish_page_router(*, settings) -> APIRouter:
 
         log_event("announcement_published", sub=sub, announcement_id=announcement_id,
                   via="form")
-        return RedirectResponse(f"{settings.base_path}/", status_code=303)
+        if run_id is None:
+            return RedirectResponse(f"{settings.base_path}/", status_code=303)
+        _schedule_delivery(background, request, settings=settings, mail=mail, run_id=run_id)
+        # 勾了寄信 → 導到寄送狀態頁(那裡寫著「寄送中,請稍後重新整理」)
+        return RedirectResponse(f"{settings.base_path}/announcements/{announcement_id}/email",
+                                status_code=303)
+
+    @router.get("/announcements/{announcement_id}/email", include_in_schema=False,
+                response_class=HTMLResponse)
+    def email_status(
+        request: Request,
+        announcement_id: str,
+        identity=Depends(require_capability(CAP_PUBLISH_ANNOUNCEMENT)),
+    ):
+        """公告 Email 的寄送狀態(計畫書 §3.1 ⑤)。
+
+        能力: `publish_announcement`(`reader` 403)
+        回傳: 200 HTML(`no-store`):狀態、收件人數、已寄 / 失敗 / 略過、開始與結束時間
+        錯誤: id 不合法、這則公告沒寄過 Email → 404(公告本身對所有人可見,沒有歸屬要保護,同 `NotFound` 的說明)
+        副作用: 無(只讀)
+
+        🔴 只有數字:寄送紀錄表本來就不存收件人(計畫書 §3.4 ③),這一頁也不另外去名冊撈。
+        ⚠ 不自動重新整理(零 JS 原則);寄送中時頁面寫「請稍後重新整理」。
+        """
+        sub, roles = identity
+        try:
+            aid = uuid.UUID(announcement_id)
+        except ValueError:
+            raise NotFound("找不到這則公告的寄送紀錄")
+        with session_scope() as s:
+            run = s.scalar(select(AnnouncementEmailRun).where(AnnouncementEmailRun.announcement_id == aid))
+            if run is None:
+                raise NotFound("找不到這則公告的寄送紀錄")
+            ann = s.get(Announcement, aid)
+            view = {
+                "title": ann.title if ann is not None else "",
+                "status": run.status, "recipients": run.recipients, "sent": run.sent,
+                "failed": run.failed, "skipped": run.skipped,
+                "started_at": run.started_at, "finished_at": run.finished_at,
+            }
+        return templates.TemplateResponse(
+            request=request,
+            name="announcement_email.html",
+            context={
+                "base_path": settings.base_path,
+                "run": view,
+                "scope_label": scope_label(),
+                "sub": sub,
+                **nav_context(roles, active="publish"),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     return router

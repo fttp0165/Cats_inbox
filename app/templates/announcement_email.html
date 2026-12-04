@@ -1,0 +1,51 @@
+{# 公告 Email 寄送狀態(T35d;《公告寄 Email 計畫書》v1.3 §3.1 ⑤、§3.4)。需 `announcer` 能力。
+   🔴 只有數字:寄送紀錄表不存收件人,這一頁也不從別處撈。
+   🔴 `data-status` / `data-sent` / `data-failed` / `data-skipped` 是測試抓的錨點,改版面時保留。
+   ⚠ 零 JavaScript(CSP):不自動重新整理,寄送中時請使用者自己重新整理。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}公告 Email 寄送狀態{% endblock %}
+{% block main_class %}page-form{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">公告 Email 寄送狀態</h1>
+      <p class="page-sub">公告:{{ run.title }}</p>
+    </div>
+  </header>
+
+  <section class="card mb-3">
+    <div class="card-body">
+      <p class="mb-2">
+        狀態:
+        {% if run.status == "sending" %}
+          <strong data-status="sending">寄送中</strong>(數字在寄完時寫回;請稍後重新整理這一頁)
+        {% elif run.status == "interrupted" %}
+          <strong data-status="interrupted">寄送中斷</strong>:已寄 {{ run.sent }} 人。
+          不會自動補寄 —— 系統不記錄誰收到了,補寄會讓已收到的人收兩封。
+        {% else %}
+          <strong data-status="done">完成</strong>
+        {% endif %}
+      </p>
+      <ul class="mb-2">
+        <li>收件人:{{ run.recipients }} 人({{ scope_label }} 營運處、有已驗證信箱、沒退訂)</li>
+        <li>已寄:<strong data-sent="{{ run.sent }}">{{ run.sent }}</strong> 人</li>
+        <li>失敗:<strong data-failed="{{ run.failed }}">{{ run.failed }}</strong> 人(不重寄)</li>
+        <li>略過:<strong data-skipped="{{ run.skipped }}">{{ run.skipped }}</strong> 人(在寄送範圍內,但名冊上沒有已驗證信箱或已退訂)</li>
+      </ul>
+      <p class="small text-body-secondary mb-0">
+        開始 {{ run.started_at|taipei }}{% if run.finished_at %};結束 {{ run.finished_at|taipei }}{% endif %}。
+        「已寄」是郵件主機收下的人數,不代表每一封都送達收件匣。
+      </p>
+    </div>
+  </section>
+
+  <div class="form-actions">
+    <a class="btn btn-outline-secondary btn-ghost" href="{{ base_path }}/">回收件匣</a>
+  </div>
+
+{% endblock %}
+{% block footer %}
+  <span>目前身分:<code class="app-sub">{{ sub }}</code></span>
+{% endblock %}

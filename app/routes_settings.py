@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import delete
 
-from app.announce_email import scope_label
+from app.announce_email import in_email_scope, scope_label
 from app.authz import CAP_READ_OWN, require_capability
 from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
@@ -54,6 +54,11 @@ def build_settings_router(*, settings) -> APIRouter:
             person = person_of(s, sub)
             # ⚠ 只讀**自己的** `sub` 那一列:`person_of` 以主鍵取,沒有任何以信箱為條件的查詢
             email = person.email if person is not None else None
+            # T35d:本人部門在不在寄送範圍(in / out);名冊上沒有本人 → unknown(還不知道,不猜)
+            if person is None:
+                scope_state = "unknown"
+            else:
+                scope_state = "in" if in_email_scope(person.org_paths) else "out"
             opted_out = s.get(EmailOptout, sub) is not None
             run = last_sync(s)
             synced_at = run.synced_at if run is not None else None
@@ -68,6 +73,7 @@ def build_settings_router(*, settings) -> APIRouter:
                 "receive": not opted_out,
                 "synced_at": synced_at,
                 "scope_label": scope_label(),
+                "scope_state": scope_state,
                 "action": f"{base}/settings/email",
             },
             headers={"Cache-Control": "no-store"},
