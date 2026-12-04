@@ -12,6 +12,7 @@
    而那種錯只會在登入當下才發現(契約 §4.1 已記載同型的坑)。
 """
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
@@ -25,6 +26,41 @@ from app import __version__
 from app import clock as clock_module
 from app.config import get_settings
 from app.oidc import LoginFailed, OidcClient, OidcError, log_event
+
+
+def _mark_email_runs_interrupted(now) -> int:
+    """把上一個行程沒寄完的公告 Email 紀錄標成 `interrupted`(T35c)。回傳筆數;副作用:UPDATE + commit。"""
+    from app.announce_email import mark_interrupted
+    from app.db import session_scope
+
+    with session_scope() as s:
+        return mark_interrupted(s, now=now)
+
+
+def on_startup_email_check(*, now=None) -> None:
+    """啟動時做的兩件事(T35c;《公告寄 Email 計畫書》§3.4 ④、§3.8)。
+
+    1. 把 `sending` 的寄送紀錄標成 `interrupted` —— 單一 worker(Dockerfile 沒有 `--workers`),
+       啟動當下不可能有本行程自己的寄送在跑,所以還是 `sending` 的就是上次寄到一半。🔴 不補寄。
+    2. log 一次寄信設定的狀態(只有原因代碼,不含任何值)。
+    副作用: UPDATE `announcement_email_run`;寫 log
+    🔴 DB 連不上**不擋啟動**:只記 `email_interrupt_check_failed`(健康檢查本來就不碰 DB,
+       不能因為寄信的收尾而讓整個服務起不來)。
+    """
+    from datetime import datetime, timezone
+
+    from app.announce_email import mail_config
+
+    when = now or datetime.now(timezone.utc)
+    try:
+        n = _mark_email_runs_interrupted(when)
+        if n:
+            log_event("email_runs_interrupted", count=n)
+    except Exception as exc:   # noqa: BLE001 —— 任何失敗都只記錄,不擋啟動
+        log_event("email_interrupt_check_failed", error=type(exc).__name__)
+    s = get_settings()
+    _cfg, why = mail_config(host=s.smtp_host, port=s.smtp_port, from_addr=s.smtp_from, helo=s.smtp_helo)
+    log_event("email_config", status="ready" if why is None else "disabled", reason=why or "")
 
 
 def create_app(*, transport=None, clock=None) -> FastAPI:
@@ -44,10 +80,20 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     """
     settings = get_settings()
     now = clock or clock_module.now
+    # T35c:只有 DB 會被初始化的組態(OIDC 齊備)才做啟動檢查;健康檢查專用的空殼不碰 DB
+    db_configured = bool(settings.oidc_issuer and settings.session_secret)
+
+    @asynccontextmanager
+    async def _lifespan(_app):
+        """啟動 / 關閉鉤子。⚠ 測試的 `TestClient(app)` 不用 `with` 時不會觸發;啟動檢查另有直接呼叫的測試。"""
+        if db_configured:
+            on_startup_email_check()
+        yield
 
     app = FastAPI(
         title="cats-inbox",
         version=__version__,
+        lifespan=_lifespan,
         # T23:自動產生的 API 文件端點**全部關閉**(SAS-14、SAZ-08、SIS-11、UXF-13)。
         #   🔴 Swagger UI 的 HTML 引用外部 CDN —— 違反契約 §4.10「禁外部 CDN」,又被本服務自己的
         #      CSP 擋成白頁:既違規又沒用;openapi.json 免登入就能讀,列出全部端點(含推送 API)。

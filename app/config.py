@@ -72,6 +72,15 @@ class Settings:
     #    拿管理員剛 step-up 換到、能讀全公司名冊的 token 去打任意網址)。
     directory_url: str = "http://portal-admin:8080/v1/s2s/directory"
 
+    # ── T35c:公告寄 Email 的 SMTP relay(《公告寄 Email 計畫書》§3.8)──
+    # 🔴 原樣保留字串;檢查(裸位址、HELO 不得是平台網域、FQDN)在 `app/announce_email.py::mail_config`,
+    #    不通過就不寄(誠實標示:不假裝寄了)。四個都留空 = 不寄 Email,站內公告照常。
+    # 🔴 relay 位址是內網資訊:只放 VM 上的 `.env`,不寫進公開 repo。
+    smtp_host: str = ""
+    smtp_port: str = ""
+    smtp_from: str = ""
+    smtp_helo: str = ""
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
@@ -100,4 +109,8 @@ def get_settings() -> Settings:
         not in ("0", "false", "no", "off"),
         # 空字串視同未設(`.env.example` 留空 = 用預設)
         directory_url=_env("INBOX_DIRECTORY_URL") or "http://portal-admin:8080/v1/s2s/directory",
+        smtp_host=_env("INBOX_SMTP_HOST", ""),
+        smtp_port=_env("INBOX_SMTP_PORT", ""),
+        smtp_from=_env("INBOX_SMTP_FROM", ""),
+        smtp_helo=_env("INBOX_SMTP_HELO", ""),
     )
