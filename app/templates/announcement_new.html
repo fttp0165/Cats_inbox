@@ -34,7 +34,7 @@
   <form class="form-card" method="post" action="{{ base_path }}/announcements/new">
     {# 🔴 綁 session 的 CSRF token(HMAC,單向)。缺了它後端一律 403 #}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {# T35e 複驗 F1:一次性送出代碼(每次算繪一個新的)。連點兩下、上一頁再送 → 同一個代碼 → 只寄一次。 #}
+    {# T35e 複驗 F1:一次性送出代碼(每次算繪一個新的)。同一張表單送兩次(連點兩下、瀏覽器重送)→ 同一個代碼 → 只寄一次。 #}
     <input type="hidden" name="submit_key" value="{{ submit_key }}">
 
     <div class="mb-3">

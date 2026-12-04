@@ -493,7 +493,9 @@ def build_publish_page_router(*, settings) -> APIRouter:
                 # T35d:勾選框旁的人數與名冊同步時間(只有數字,沒有信箱)
                 "email": _email_panel(mail),
                 # T35e 複驗 F1:一次性送出代碼。每次算繪一個新的 —— 400 重新算繪時舊的那個沒被用掉,
-                #   換新的也無妨;連點兩下、上一頁再送(瀏覽器還原的是同一張表單)則帶著同一個 → 只寄一次。
+                #   換新的也無妨;連點兩下、瀏覽器重送同一張表單則帶著同一個 → 只寄一次。
+                #   ⚠ 按上一頁後瀏覽器若重新向伺服器要表單(本頁 no-store),那是新代碼 = 新的一次送出;
+                #     這個情況不擋,由 D1 額度(每人每 24 小時 3 則)限住損害(T35e dev-log〈遺留〉)。
                 "submit_key": str(uuid.uuid4()),
                 # T08c:導覽列依能力顯示入口
                 **nav_context(roles, active="publish"),
@@ -565,7 +567,7 @@ def build_publish_page_router(*, settings) -> APIRouter:
                 submit_key=_uuid_or_none(submit_key), key_hint=KEY_HINT_FORM,
             )
         except DuplicateSubmit as dup:
-            # 🔴 連點兩下 / 上一頁再送:不建第二則、不寄第二次,導到**第一次那則**的寄送狀態頁
+            # 🔴 同一張表單送兩次(連點兩下、瀏覽器重送):不建第二則、不寄第二次,導到**第一次那則**的寄送狀態頁
             log_event("announcement_duplicate_submit", sub=sub, announcement_id=str(dup.announcement_id),
                       via="form")
             return RedirectResponse(f"{settings.base_path}/announcements/{dup.announcement_id}/email",

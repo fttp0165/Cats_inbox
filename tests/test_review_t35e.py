@@ -410,7 +410,7 @@ def test_f1_double_submit_sends_once(mail_client, db_session):
     yes, _no = _seed_people(db_session)
     data = _form(http)
     r1 = http.post(NEW, data=data, follow_redirects=False)
-    r2 = http.post(NEW, data=data, follow_redirects=False)      # 連點兩下 / 上一頁再送
+    r2 = http.post(NEW, data=data, follow_redirects=False)      # 同一張表單再送一次(連點兩下)
     assert r1.status_code == r2.status_code == 303
     assert r1.headers["location"] == r2.headers["location"], "第二次要導到第一次那則的狀態頁"
     assert r1.headers["location"].endswith("/email")
