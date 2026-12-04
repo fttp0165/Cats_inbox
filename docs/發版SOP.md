@@ -1,8 +1,8 @@
 # cats-inbox 發版 SOP
 
 **建立日期:** 2026-08-25 17:05
-**最後更新:** 2026-12-03 16:16
-**版本:** v1.14
+**最後更新:** 2026-12-04 10:45
+**版本:** v1.15
 **適用範圍:** cats-inbox 的每一次發版(打 tag → 建映像 → VM 換版)
 **權威依據:** 憲法**第八條**(發版儀式)+ 平台紅線(不用 `latest`、不在正式機建置)
 
@@ -249,6 +249,31 @@ curl -skI https://catsapp.sporton.com.tw/inbox/assets/app.css | head -1
 
 第一行要有 `"version":"版本號"`,第二行要是 `HTTP/… 200`。
 
+### 4.0 本版新增的 `.env` 變數(換版**前**做)
+
+Release 的「部署注意」列了新變數時,**在 ① 之前**先填進 VM 的 `.env`(值只寫在 VM 上,不進 git、不貼進任何文件或對話)。
+容器只在啟動時讀 `.env`:填完之後的那一次 `up -d` 才生效。
+
+> 🖥️ **在哪執行:** Cats VM(ssh 進去)· 工作目錄 /opt/cats-inbox
+> 📄 **編輯哪個檔:** /opt/cats-inbox/.env
+
+| 自哪一版 | 變數 | 說明 | 不填的後果 |
+|---|---|---|---|
+| `0.3.0` | `INBOX_SMTP_HOST` | 郵件 relay 主機(與 Keycloak、portal-admin 同一台;🔴 **位址不寫進 repo**) | 公告寄 Email 停用:發布頁勾選框反灰、API 勾了回 400。站內公告照常 |
+| `0.3.0` | `INBOX_SMTP_PORT` | 留空 = `25` | — |
+| `0.3.0` | `INBOX_SMTP_FROM` | **裸位址**,不能有顯示名稱(有的話 Exchange 會靜默丟信) | 同 HOST;啟動 log `email_config` 的 `reason=from_not_bare` |
+| `0.3.0` | `INBOX_SMTP_HELO` | 一個 FQDN;**不能是** `catsapp.sporton.com.tw` | 同 HOST;`reason=helo_forbidden` 或 `helo_not_fqdn` |
+
+驗證:`up -d` 之後看啟動 log 有一行 `"event": "email_config", "status": "ready"`;是 `disabled` 時 `reason` 指出哪一個變數不合格(log 不印值)。
+
+```bash
+sudo docker logs cats-inbox-api 2>&1 | grep '"email_config"' | tail -1
+```
+
+🔴 `ready` 只代表設定的形狀對。**寄得到**只有一種驗法:發一則勾選「同時寄 Email」的公告,在自己的信箱裡**看到那封信**
+(relay 對會被丟棄的信也回 `250`,寄送狀態頁的「已寄」是 relay 收下的人數)。
+要先關掉寄信:把 `INBOX_SMTP_HOST` 清空再 `up -d`。
+
 ---
 
 ## 4.1 migration 在哪裡下(T10d 之後才成立)
@@ -376,6 +401,7 @@ sudo docker exec cats-inbox-api python3 tools/grant_admin.py --sub 貼sub
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.15 | 2026-12-04 | Benny | **新增 §4.0「本版新增的 `.env` 變數」**(T35e):`0.3.0` 的四個 `INBOX_SMTP_*`、不填的後果、以啟動 log `email_config` 驗形狀、以「自己實際收到」驗寄得到、關掉寄信的方法。值只寫在 VM 上 |
 | v1.14 | 2026-12-03 | Benny | **§1 ② 新增第三個檔 `app/whats_new.py`**(T34):改版號常數時同批寫這一版給使用者看的更新說明;忘了寫由 `test_current_version_has_whats_new_entry` 擋 |
 | v1.13 | 2026-12-03 | Benny | **§3 新增:Release 的 title 與 content 先寫成 `docs/releases/cats-inbox_vX.Y.Z_Release內容.md` 進版控**(Benny 2026-12-03「以後都放在 github docs/ 下」)。原本只寫在 dev-log 與 session 的暫存檔,使用者在 GitHub 上找不到;`v0.1.7` 起適用 |
 | v1.12 | 2026-12-03 | Benny | **§4 兩處錯誤更正**(D06 收尾 / 計畫書 S5;2026-12-02 換 `0.1.4` 時實際繞過):①`sed 's|cats-inbox-api:.*|…|'` 會連 `proxy_pass` 那行註解一起改,且 T24 起 compose 本身會變 → 改為**整份從 tag 抓**(先備份舊檔、`-f` 絕對路徑);②`curl http://127.0.0.1:8080/…` 從主機打不到(容器只 expose)→ 改為經 gateway 驗。另加「有 migration 的版本先做 §4.1 ①」的順序提示 |
