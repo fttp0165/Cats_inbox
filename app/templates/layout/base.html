@@ -58,6 +58,10 @@
         {% if can_admin %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'admin' }}" href="{{ base_path }}/admin/users">{{ icons.icon("shield", 16) }}角色後台</a></li>
         {% endif %}
+        {# T35b:「設定」(公告 Email 收 / 不收)。reader 即可;手機寬只剩圖示(同下兩個) #}
+        {% if can_read %}
+          <li><a class="app-nav-link app-nav-link-icon-sm{{ ' is-active' if nav_active == 'settings' }}" href="{{ base_path }}/settings" title="設定">{{ icons.icon("user", 16) }}<span class="app-nav-label">設定</span></a></li>
+        {% endif %}
         {# 手機寬這兩個只剩圖示(app.css 的 media query 藏掉文字),否則「登出」會被擠出導覽列外要橫向捲才看得到 #}
         <li><a class="app-nav-link app-nav-link-icon-sm" href="/" title="回統一入口">{{ icons.icon("home", 16) }}<span class="app-nav-label">回入口</span></a></li>
         {% if sub %}

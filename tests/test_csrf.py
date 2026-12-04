@@ -34,12 +34,17 @@ def _grant_all(db_session):
     🔴 為什麼要全部:列舉式守門會打每一個表單路由,而 403 可能來自
        **沒有權限**而不是**沒有 CSRF** —— 兩者的回應都是 403。
        身上有全部角色時,任何 403 就只能是 CSRF 的那一個。
+    🔴 T35b:也要**重新啟用**。`grant_role` 不會復活已停用的角色(刻意的,見其 docstring),
+       而列舉迴圈打 `/admin/users/roles` 時,假值 `role=reader, enabled=0, sub=自己`
+       會把自己的 reader 停掉 —— 排在它後面、需要 `read_own` 的路由(`/settings/email`)
+       於是拿到能力的 403,被誤判成「帶了 CSRF 仍 403」。
     """
     from app.authz import ALL_ROLES
-    from app.repo import grant_role
+    from app.repo import grant_role, set_role_enabled
 
     for role in ALL_ROLES:
         grant_role(db_session, SELF_SUB, role, granted_by="test")
+        set_role_enabled(db_session, SELF_SUB, role, enabled=True)
     db_session.commit()
 
 
@@ -145,6 +150,7 @@ def test_every_form_post_route_requires_csrf(app_client, db_session):
         assert must in paths, f"🔴 {must} 不在 CSRF 列舉裡"
 
     for path, fields in routes:
+        _grant_all(db_session)     # 前一支(角色端點)可能用假值停掉了自己的角色,見 `_grant_all`
         path = path.replace("{thread_id}", "00000000-0000-4000-8000-000000000000")
         payload = _dummy_payload(fields)
 

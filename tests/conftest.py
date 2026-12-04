@@ -328,7 +328,8 @@ def pg_engine():
         # 🔴 新增表時**必須**加進這裡:漏加的話 `alembic_version` 被清掉而那張表還在,
         #    下一支測試的 `upgrade head` 會撞「relation already exists」——
         #    症狀看起來像 migration 壞了,其實是清場不完整。
-        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+        for tbl in ("announcement_email_run", "email_optout",   # T35b(`0006`;寄送紀錄有外鍵到 `announcement`)
+                    "directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
@@ -380,7 +381,8 @@ def models_engine():
         )
     engine = create_engine(url, future=True)
     with engine.begin() as conn:
-        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+        for tbl in ("announcement_email_run", "email_optout",   # T35b(`0006`;寄送紀錄有外鍵到 `announcement`)
+                    "directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
                     "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)

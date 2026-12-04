@@ -461,10 +461,15 @@ class PushReceipt(Base):
 # 🔴 契約 v4.0 §4.2:人員資料在平台內**可存、可顯示於需登入的頁面**;仍然不可以 ——
 #    ① 拿它當鍵或授權依據(身分只認 `sub`;授權只看 `user_role`,源碼測試釘住);
 #    ② 進應用程式 log(log 只記 sub 與數字)。
-# ⚠ 資料最少化:portal 名冊另有 `email`、`employee_no`,本服務用不到,**不存**。
+# ⚠ 資料最少化:~~portal 名冊另有 `email`、`employee_no`,本服務用不到,**不存**。~~
+#   T35b(2026-12-04,公告寄 Email):**`email` 改為存**,但只存 `email_verified=true` 的(契約 §4.2b 第 2 條);
+#   不建索引、不設唯一、不當查詢條件(§4.2b 第 9 條;`tests/test_announce_email_t35b.py` 源碼守門)。
+#   `employee_no` 仍用不到,仍不存。
 # ═══════════════════════════════════════════════════════════════════════
 
 DIRECTORY_NAME_MAX = 128
+# RFC 5321 的路徑長度上限;`app/directory.py::_verified_email` 以同一個值為界
+EMAIL_MAX = 254
 
 
 class DirectoryPerson(Base):
@@ -492,6 +497,9 @@ class DirectoryPerson(Base):
     shared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 最近一次名冊裡有沒有這個人
     present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # T35b:**已驗證**的信箱(公告寄 Email 用);未驗證、沒有、portal 舊版沒給驗證欄 → NULL。
+    # 🔴 不建索引、不設唯一:email 不是身分鍵,也不是查詢條件(只在寄信時逐列讀出)
+    email: Mapped[str | None] = mapped_column(String(EMAIL_MAX), nullable=True)
     synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -514,3 +522,62 @@ class DirectorySyncRun(Base):
     disabled: Mapped[int] = mapped_column(Integer, nullable=False)
     changed: Mapped[int] = mapped_column(Integer, nullable=False)
     gone: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T35b:公告寄 Email(《公告寄 Email 計畫書》v1.2 §3.4、§3.5;migration `0006`)
+# ═══════════════════════════════════════════════════════════════════════
+
+# 與 `alembic/versions/0006_announcement_email.py::_STATUS_CHECK` 同一組值
+EMAIL_RUN_SENDING = "sending"
+EMAIL_RUN_DONE = "done"
+EMAIL_RUN_INTERRUPTED = "interrupted"
+EMAIL_RUN_STATUSES = (EMAIL_RUN_SENDING, EMAIL_RUN_DONE, EMAIL_RUN_INTERRUPTED)
+
+
+class EmailOptout(Base):
+    """「公告不要寄到我的 Email」:有一列 = 不收(預設收,計畫書 §8 ③)。
+
+    🔴 只存 `sub` 與時間:不存信箱(信箱在名冊上,會變;意願跟著人走,不跟著信箱走)。
+    🔴 不設外鍵:名冊重建、或那個人消失後又回來,意願都要還在。
+    寫入路徑只有設定頁(`app/routes_settings.py`),且 `sub` 一律取自 token。
+    """
+
+    __tablename__ = "email_optout"
+
+    sub: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class AnnouncementEmailRun(Base):
+    """一則公告的寄信紀錄:誰按的、寄了幾封、狀態。**不存收件人清單、不存信箱**。
+
+    🔴 `announcement_id` UNIQUE:一則公告最多寄一次(計畫書 §3.4,不提供重寄)。
+    🔴 外鍵不 CASCADE:寄過信的公告刪不掉是對的(本服務目前沒有刪公告的路徑)。
+    T35b 只建表;寫入在 T35c。
+    """
+
+    __tablename__ = "announcement_email_run"
+    __table_args__ = (
+        UniqueConstraint("announcement_id", name="uq_announcement_email_run_announcement"),
+        CheckConstraint(
+            "status IN ('sending', 'done', 'interrupted')", name="ck_announcement_email_run_status"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    announcement_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("announcement.id"), nullable=False
+    )
+    actor_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipients: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

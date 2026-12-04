@@ -684,3 +684,135 @@ def test_message_query_audit_goes_away_with_0005_downgrade(alembic_cfg, pg_engin
     command.upgrade(alembic_cfg, "head")                     # 再上一次不撞「已存在」
     with pg_engine.begin() as conn:
         conn.execute(text(_INSERT_AUDIT))
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 11. T35b:migration `0006`(公告寄 Email:名冊信箱、退訂、寄送紀錄)
+# ═══════════════════════════════════════════════════════════════════
+T35B_TABLES = ("email_optout", "announcement_email_run")
+
+
+def _insert_announcement_sql(conn) -> str:
+    """以 SQL 造一則公告,回傳 id。"""
+    from sqlalchemy import text
+
+    return str(conn.execute(text(
+        "INSERT INTO announcement (id, author_sub, title, body, audience, starts_at, created_at) "
+        "VALUES (gen_random_uuid(), :a, 't', 'b', 'all', now(), now()) RETURNING id"
+    ), {"a": _A}).scalar_one())
+
+
+_INSERT_RUN = (
+    "INSERT INTO announcement_email_run (announcement_id, actor_sub, status, started_at) "
+    "VALUES (CAST(:aid AS uuid), :a, :st, now())"
+)
+
+
+def _email_column(engine):
+    return {c["name"]: c for c in _insp(engine).get_columns("directory_person")}.get("email")
+
+
+def test_migration_0006_up_down_up(alembic_cfg, pg_engine):
+    """`0006` 加 `directory_person.email` + 兩張表;降到 `0005` 時三樣都消失、名冊的人**一個不少**。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "0005")
+    with pg_engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO directory_person (sub, username, org_paths, enabled, shared, present, synced_at) "
+            "VALUES (:s, 'u', '[]', true, false, true, now())"), {"s": _A})
+
+    command.upgrade(alembic_cfg, "head")
+    tables = set(_insp(pg_engine).get_table_names())
+    assert set(T35B_TABLES) <= tables, sorted(tables)
+    col = _email_column(pg_engine)
+    assert col is not None and col["nullable"], col
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT email FROM directory_person")).scalar_one() is None, \
+            "既有的人信箱應為 NULL(下一次同步才填)"
+
+    command.downgrade(alembic_cfg, "0005")
+    tables = set(_insp(pg_engine).get_table_names())
+    for t in T35B_TABLES:
+        assert t not in tables, f"🔴 downgrade 後 {t} 還在——backward 是假的"
+    assert _email_column(pg_engine) is None, "🔴 downgrade 後 directory_person.email 還在"
+    for t in (*T07_TABLES, *T14A_TABLES, *T26_TABLES, *T16A_TABLES, "message_query_audit", "app_user", "user_role"):
+        assert t in tables, f"🔴 降到 0005 卻把 {t} 也刪了。實得 {sorted(tables)}"
+    with pg_engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM directory_person")).scalar_one() == 1, "🔴 降版刪了名冊的人"
+
+    command.upgrade(alembic_cfg, "head")
+    assert set(T35B_TABLES) <= set(_insp(pg_engine).get_table_names())
+
+
+def test_email_column_has_no_index_or_unique_in_pg(alembic_cfg, pg_engine):
+    """契約 §4.2b 第 9 條:email 不是查詢鍵 → 不建索引、不設唯一(同一個信箱可能是兩個帳號的)。"""
+    from alembic import command
+
+    command.upgrade(alembic_cfg, "head")
+    insp = _insp(pg_engine)
+    for idx in insp.get_indexes("directory_person"):
+        assert "email" not in idx["column_names"], f"🔴 email 有索引:{idx}"
+    for uq in insp.get_unique_constraints("directory_person"):
+        assert "email" not in uq["column_names"], f"🔴 email 有唯一約束:{uq}"
+
+
+def test_one_email_run_per_announcement(alembic_cfg, pg_engine):
+    """一則公告最多寄一次(計畫書 §3.4):第二列撞 UNIQUE。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        aid = _insert_announcement_sql(conn)
+        conn.execute(text(_INSERT_RUN), {"aid": aid, "a": _A, "st": "sending"})
+    with pytest.raises(Exception, match="announcement_id"):
+        with pg_engine.begin() as conn:
+            conn.execute(text(_INSERT_RUN), {"aid": aid, "a": _A, "st": "sending"})
+
+
+def test_email_run_status_check_and_fk(alembic_cfg, pg_engine):
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        aid = _insert_announcement_sql(conn)
+    with pytest.raises(Exception, match="ck_announcement_email_run_status"):
+        with pg_engine.begin() as conn:
+            conn.execute(text(_INSERT_RUN), {"aid": aid, "a": _A, "st": "resend"})
+    with pytest.raises(Exception, match="announcement"):
+        with pg_engine.begin() as conn:
+            conn.execute(text(_INSERT_RUN), {"aid": "00000000-0000-4000-8000-000000000000", "a": _A, "st": "done"})
+    with pg_engine.begin() as conn:
+        for st in ("sending", "done", "interrupted"):
+            other = _insert_announcement_sql(conn)
+            conn.execute(text(_INSERT_RUN), {"aid": other, "a": _A, "st": st})
+        row = conn.execute(text(
+            "SELECT recipients, sent, failed, skipped, finished_at FROM announcement_email_run LIMIT 1")).one()
+    assert tuple(row) == (0, 0, 0, 0, None)
+
+
+@pytest.mark.parametrize("table", T35B_TABLES)
+def test_0006_downgrade_aborts_without_changes_when_rows_exist(alembic_cfg, pg_engine, table):
+    """🔴 有退訂或寄送紀錄時降版中止、不變更任何東西 —— 降版會讓退訂的人重新收信(契約 §4.2b 第 8 條)。"""
+    from alembic import command
+    from sqlalchemy import text
+
+    command.upgrade(alembic_cfg, "head")
+    with pg_engine.begin() as conn:
+        if table == "email_optout":
+            conn.execute(text("INSERT INTO email_optout (sub, created_at) VALUES (:s, now())"), {"s": _A})
+        else:
+            aid = _insert_announcement_sql(conn)
+            conn.execute(text(_INSERT_RUN), {"aid": aid, "a": _A, "st": "done"})
+
+    with pytest.raises(Exception, match="0006"):
+        command.downgrade(alembic_cfg, "0005")
+
+    assert set(T35B_TABLES) <= set(_insp(pg_engine).get_table_names()), "🔴 中止了卻拆了表"
+    assert _email_column(pg_engine) is not None
+    with pg_engine.connect() as conn:
+        assert conn.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 1
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0006"

@@ -93,6 +93,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         from app.routes_direct import build_direct_router
         from app.routes_audit import build_audit_router
         from app.routes_push import build_push_router
+        from app.routes_settings import build_settings_router
         from app.session import SessionStore
 
         # 🔴 建立 engine,但**不** create_all —— schema 的唯一權威是
@@ -116,6 +117,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         router.include_router(build_admin_router(settings=settings))
         # T16f:管理員訊息查詢(憲法 v1.12 A.3 唯一例外)
         router.include_router(build_audit_router(settings=settings))
+        # T35b:「設定」頁(公告 Email 收 / 不收)。reader 即可
+        router.include_router(build_settings_router(settings=settings))
         # T14a:推送 API(S2S)。🔴 它**只認服務憑證**,不讀 session cookie;
         #    沒有任何啟用中的來源時等於全拒(deny-by-default)。
         router.include_router(build_push_router(settings=settings))

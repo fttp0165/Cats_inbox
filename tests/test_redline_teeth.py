@@ -145,14 +145,19 @@ _ALLOWED_LOG_FIELDS = {
     "prompt",
     # T17:名冊寫入時停用共用帳號 `sender` 的**人數**(與 `granted` 同類;複驗 #1)
     "revoked",
+    # T35b:公告 Email 收 / 不收的選擇(值只有 `on` / `off`,端點先驗過才記)。🔴 信箱一律不得進 log
+    "want",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {
     "subject", "body", "title", "display_name", "name", "name_zh", "username",
     "access_token", "refresh_token", "id_token", "client_secret", "csrf_token", "code_verifier",
+    # T35b:信箱(名冊副本)—— 契約 §4.2.2「應用程式 log 不記人員資料」,本專案落點是 log 只記 sub
+    "email",
 }
 # 同理,不得直接傳入這些變數名(callback 的授權碼叫 `code`、表單送來的 token 叫 `csrf_token`…)
-_FORBIDDEN_NAMES = {"code", "title", "subject", "body", "csrf_token", "token", "refresh_token", "id_token", "access"}
+_FORBIDDEN_NAMES = {"code", "title", "subject", "body", "csrf_token", "token", "refresh_token", "id_token", "access",
+                    "email", "addr"}   # T35b:信箱
 
 
 def _log_calls():

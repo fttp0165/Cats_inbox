@@ -349,7 +349,10 @@ def test_0005_downgrade_refuses_once_it_would_lose_data(alembic_cfg, pg_engine, 
 
     from tests.test_schema import _INSERT_AUDIT, _INSERT_MSG, _insert_thread_sql
 
-    command.upgrade(alembic_cfg, "head")
+    # T35b:起點寫死 `0005`,不用 head —— 本支測的是 `0005` 的 downgrade 守門。
+    #   head 變成 `0006` 之後,`downgrade 0004` 會先過 `0006` 再在 `0005` 中止,整批在同一個交易裡回滾,
+    #   版本停在 `0006`(下方「版本仍是 0005」的斷言因此紅)。改的是起點,斷言一字未動。
+    command.upgrade(alembic_cfg, "0005")
     with pg_engine.begin() as conn:
         if seed == "direct":
             tid = _insert_thread_sql(conn)

@@ -43,10 +43,12 @@
         <thead><tr><th>類別</th><th>人數</th><th>說明</th></tr></thead>
         <tbody>
           <tr><td>新增</td><td><span data-kind="added">{{ p.counts.added }}</span></td><td>本服務名冊裡還沒有的人</td></tr>
-          <tr><td>資料異動</td><td><span data-kind="changed">{{ p.counts.changed }}</span></td><td>帳號、姓名、部門或狀態有變(含消失後又回到名冊)</td></tr>
+          <tr><td>資料異動</td><td><span data-kind="changed">{{ p.counts.changed }}</span></td><td>帳號、姓名、部門、狀態或信箱有變(含消失後又回到名冊)</td></tr>
           <tr><td>從平台消失</td><td><span data-kind="gone">{{ p.counts.gone }}</span></td><td>上次在名冊、這次沒有;標「已不在名冊」,不刪</td></tr>
           <tr><td>平台上已停用</td><td><span data-kind="disabled">{{ p.counts.disabled }}</span></td><td>這份名冊裡停用中的帳號;不能再被授角色</td></tr>
           <tr><td>共用帳號</td><td><span data-kind="shared">{{ p.counts.shared }}</span></td><td>多人共用;不能拿 admin / announcer</td></tr>
+          {# T35b:只給人數,不列信箱(預覽頁的名單只列帳號、姓名、部門) #}
+          <tr><td>有已驗證信箱</td><td><span data-kind="email">{{ p.counts.email }}</span></td><td>公告寄 Email 用;只存平台上已驗證的信箱,未驗證的不存</td></tr>
         </tbody>
       </table>
     </div>
