@@ -40,7 +40,7 @@ def _mark_email_runs_interrupted(now) -> int:
 def on_startup_email_check(*, now=None) -> None:
     """啟動時做的兩件事(T35c;《公告寄 Email 計畫書》§3.4 ④、§3.8)。
 
-    1. 把 `sending` 的寄送紀錄標成 `interrupted` —— 單一 worker(Dockerfile 沒有 `--workers`),
+    1. 把 `sending` 的寄送紀錄標成 `interrupted` —— 單一 worker(Dockerfile 寫死 `--workers 1`,T35e 複驗 F8),
        啟動當下不可能有本行程自己的寄送在跑,所以還是 `sending` 的就是上次寄到一半。🔴 不補寄。
     2. log 一次寄信設定的狀態(只有原因代碼,不含任何值)。
     副作用: UPDATE `announcement_email_run`;寫 log
@@ -59,7 +59,12 @@ def on_startup_email_check(*, now=None) -> None:
     except Exception as exc:   # noqa: BLE001 —— 任何失敗都只記錄,不擋啟動
         log_event("email_interrupt_check_failed", error=type(exc).__name__)
     s = get_settings()
-    _cfg, why = mail_config(host=s.smtp_host, port=s.smtp_port, from_addr=s.smtp_from, helo=s.smtp_helo)
+    try:
+        _cfg, why = mail_config(host=s.smtp_host, port=s.smtp_port, from_addr=s.smtp_from, helo=s.smtp_helo)
+    except Exception as exc:   # noqa: BLE001 —— T35e 複驗 F7:設定檢查本身出錯也不擋啟動
+        # 🔴 只記類別名:例外訊息可能帶著 `.env` 的值(relay 位址、寄件信箱)
+        log_event("email_config", status="disabled", reason="check_failed", error=type(exc).__name__)
+        return
     log_event("email_config", status="ready" if why is None else "disabled", reason=why or "")
 
 

@@ -12,6 +12,10 @@ Revises: 0005
    同一個信箱可能掛在兩個帳號上(共用信箱),設唯一會讓整份名冊寫不進去。
 🔴 `announcement_email_run.announcement_id` **UNIQUE**:一則公告最多寄一次(計畫書 §3.4,不提供重寄)。
    外鍵**不** CASCADE:本服務沒有刪公告的路徑;哪天有了,寄過信的公告刪不掉是對的(同 `push_receipt` 的理由)。
+🔴 `announcement_email_run.submit_key` NOT NULL + **(actor_sub, submit_key) UNIQUE**(T35e 複驗 F1,2026-12-04 加):
+   同一個人同一次送出(表單的一次性代碼 / API 的 `Idempotency-Key`)只寄一次 —— 原本的 UNIQUE 只擋
+   「同一則公告」,而連點兩下會建出**兩則**公告、每人收兩封。⚠ `0006` 尚未發版(`0.3.0` 才帶它),
+   所以直接改這支,不另開 `0007`:任何環境都還沒有這張表。
 🔴 `downgrade()`:退訂表或寄送紀錄有任何一列 → **中止、不變更任何東西**(同 `0005` 的做法)。
    降版會把退訂的人重新放回收件名單(契約 §4.2b 第 8 條);寄送紀錄則是「這則寄過了」的唯一證據,
    拆掉之後同一則公告可以再寄一次。退版一律只換映像(`0.2.0` 不讀新欄位與新表)。
@@ -58,7 +62,10 @@ def upgrade() -> None:
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=False,
                   server_default=sa.func.now()),
         sa.Column("finished_at", sa.DateTime(timezone=True), nullable=True),
+        # 128 = API `Idempotency-Key` 的長度上限(與推送 API 同一條規則);表單的代碼是 36 字元的 UUID
+        sa.Column("submit_key", sa.String(length=128), nullable=False),
         sa.UniqueConstraint("announcement_id", name="uq_announcement_email_run_announcement"),
+        sa.UniqueConstraint("actor_sub", "submit_key", name="uq_announcement_email_run_actor_submit_key"),
         sa.CheckConstraint(_STATUS_CHECK, name="ck_announcement_email_run_status"),
     )
 

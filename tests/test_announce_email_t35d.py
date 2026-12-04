@@ -135,7 +135,10 @@ def _submit(http, *, send_email: bool, **fields):
             "starts_at": "", "ends_at": "", **fields}
     if send_email:
         data["send_email"] = "on"
-    data["csrf_token"] = _csrf(http.get(NEW).text)
+    html = http.get(NEW).text
+    data["csrf_token"] = _csrf(html)
+    # T35e 複驗 F1:表單帶一次性送出代碼。每次呼叫都重新取一張表單 → 每次都是新的一次送出
+    data["submit_key"] = re.search(r'name="submit_key"\s+value="([^"]+)"', html).group(1)
     return http.post(NEW, data=data, follow_redirects=False)
 
 
@@ -331,7 +334,7 @@ def test_api_send_email(mail_client, db_session):
     http, transport, log = mail_client
     _announcer(http, transport, db_session)
     yes, _no = _seed_people(db_session)
-    r = http.post(API, json={"title": "t", "body": "b", "send_email": True})
+    r = http.post(API, json={"title": "t", "body": "b", "send_email": True}, headers={"Idempotency-Key": "t35d-1"})
     assert r.status_code == 201, r.text
     assert r.json().get("email") == "sending"
     assert _envelope(log) == yes

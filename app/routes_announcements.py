@@ -27,8 +27,8 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, Header, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import select
 
@@ -39,13 +39,18 @@ from app.authz import (
     require_capability,
 )
 from app.csrf import csrf_token_for, require_csrf
+from app import announce_email
 from app.announce_email import (
+    AlreadySent,
+    DuplicateSubmit,
+    check_email_quota,
     deliver_in_background,
     mail_config,
     scope_label,
     select_recipients,
     start_run,
 )
+from app.direct import lock_quota
 from app.db import session_scope
 from app.directory import last_sync
 from app.models import AUDIENCE_ALL, AUDIENCES, Announcement, AnnouncementEmailRun
@@ -57,6 +62,7 @@ from app.repo import (
     mark_announcement_read,
 )
 from app.validation import (
+    IDEMPOTENCY_KEY_RE,
     BadRequest,
     NotFound,
     iso_utc,
@@ -84,6 +90,9 @@ FORM_TZ_LABEL = "台北時間(UTC+8)"
 SCHEDULE_GRACE = timedelta(seconds=60)
 # 名冊超過這麼多天沒同步,發布頁提醒(計畫書 §3.7 緩解 1:信箱與部門是名冊副本,有空窗期)
 STALE_SYNC_DAYS = 7
+# T35e 複驗 F1:缺送出代碼時給人看的話(表單與 API 各一句;錯誤代碼相同)
+KEY_HINT_FORM = "這張表單少了送出代碼(可能是開太久或從別處複製);請重新整理頁面再送"
+KEY_HINT_API = "勾寄 Email 時必須帶 Idempotency-Key:1–128 個可見 ASCII 字元,每次發布一把,重送時沿用同一把"
 
 
 class PublishRequest(BaseModel):
@@ -137,14 +146,18 @@ def _validate_and_create(
     *, author_sub: str, title: str, body: str, audience: str,
     starts_at_raw: str | None, ends_at_raw: str | None,
     send_email: bool = False, mail=None,
+    submit_key: str | None = None, key_hint: str = KEY_HINT_API,
 ) -> tuple[str, int | None]:
     """驗值 → 建立公告(+ 寄送紀錄)→ 回傳 id。**API 與表單共用這一條路。**
 
     參數: `*_raw` 為**帶時區**的 ISO 8601 字串(表單那邊已先補上位移);
-          send_email — 發布人勾了「同時寄 Email」;mail — `mail_config()` 通過的設定,沒設定為 None
+          send_email — 發布人勾了「同時寄 Email」;mail — `mail_config()` 通過的設定,沒設定為 None;
+          submit_key — 送出代碼(表單的一次性 UUID / API 的 `Idempotency-Key`;勾寄信時必填);
+          key_hint — 缺送出代碼時的說明(表單與 API 各一句)
     回傳: (新公告的 id 字串, 寄送紀錄 id 或 None)
     副作用: INSERT 一列 `announcement`;勾選時**同一個交易**再 INSERT 一列 `announcement_email_run`
-    錯誤: 任何值不合法 → BadRequest(400),且**不寫入任何東西**
+    錯誤: 任何值不合法 → BadRequest(400),且**不寫入任何東西**;
+          同一個人、同一個送出代碼第二次 → DuplicateSubmit(**整筆回滾,公告也不建**;T35e 複驗 F1)
 
     🔴 T35d:寄送紀錄與公告同一次 commit。分兩次的話,中間任何一步失敗會留下
        「有公告、沒紀錄」(沒寄而發布人以為寄了)或「有紀錄、沒公告」兩種半套狀態。
@@ -175,22 +188,47 @@ def _validate_and_create(
         if starts_at > now + SCHEDULE_GRACE:
             raise BadRequest("scheduled_email",
                              "排程公告不能同時寄 Email(本服務沒有排程器);請拿掉勾選,或把生效時間留空")
+        # 🔴 T35e 複驗 F5:失效時間已過的公告站內永遠看不到,信卻照寄 —— 收件人點連結什麼都找不到
+        if ends_at is not None and ends_at <= now:
+            raise BadRequest("expired_email",
+                             "失效時間已經過了:站內看不到這則公告,信卻會寄出;請改失效時間或拿掉勾選")
+        if not submit_key or not IDEMPOTENCY_KEY_RE.fullmatch(submit_key):
+            raise BadRequest("missing_submit_key", key_hint)
 
-    with session_scope() as session:
-        row = create_announcement(
-            session,
-            author_sub=author_sub,      # 🔴 來自 token,不是 payload / 表單
-            title=safe_title,
-            body=safe_body,
-            starts_at=starts_at,
-            ends_at=ends_at,
-            audience=safe_audience,
-        )
-        run_id = None
-        if send_email:
-            # 新公告不可能已有紀錄;`AlreadySent` 若真的出現就是程式錯,讓它 500 而不是寄第二次
-            run_id = start_run(session, announcement_id=row.id, actor_sub=author_sub, now=now)
-        return str(row.id), run_id
+    try:
+        with session_scope() as session:
+            if send_email:
+                # 🔴 T35e 複驗 F1 + D1,順序是刻意的:
+                #   ① 先取這個人的鎖(PostgreSQL;同一個人的兩個請求排隊,第二個看得到第一個寫的列);
+                #   ② 查送出代碼 —— 連點兩下的第二下在這裡就停,**連公告都不建**;
+                #   ③ 再數額度 —— 放在 ② 之後:第 3 則連點兩下,第二下該導到第一下的狀態頁,不是「額度用完」。
+                lock_quota(session, kind="announce_email", sub=author_sub)
+                first = announce_email.find_submission(session, actor_sub=author_sub, submit_key=submit_key)
+                if first is not None:
+                    raise DuplicateSubmit(first)
+                check_email_quota(session, actor_sub=author_sub, now=now)
+            row = create_announcement(
+                session,
+                author_sub=author_sub,      # 🔴 來自 token,不是 payload / 表單
+                title=safe_title,
+                body=safe_body,
+                starts_at=starts_at,
+                ends_at=ends_at,
+                audience=safe_audience,
+            )
+            run_id = None
+            if send_email:
+                run_id = start_run(session, announcement_id=row.id, actor_sub=author_sub, now=now,
+                                   submit_key=submit_key)
+            return str(row.id), run_id
+    except AlreadySent:
+        # UNIQUE(actor_sub, submit_key)撞到:兩個請求都過了 ②(鎖沒排到隊,例如 SQLite)。
+        # 交易已整筆回滾(公告也沒了);回頭查第一次那則。查不到 = 撞的是別的 UNIQUE,是程式錯 → 500
+        with session_scope() as session:
+            first = announce_email.find_submission(session, actor_sub=author_sub, submit_key=submit_key)
+        if first is None:
+            raise
+        raise DuplicateSubmit(first) from None
 
 
 def _mail_of(settings):
@@ -237,7 +275,9 @@ def _email_panel(mail) -> dict:
         if age > timedelta(days=STALE_SYNC_DAYS):
             stale_days = age.days
     return {"ready": mail is not None, "recipients": count, "synced_at": synced_at,
-            "stale_days": stale_days, "scope_label": scope_label()}
+            "stale_days": stale_days, "scope_label": scope_label(),
+            # T35e 複驗 D1:頁面上的上限數字取常數,不在模板寫死
+            "per_window": announce_email.EMAIL_ANNOUNCEMENTS_PER_WINDOW}
 
 
 def _form_time_to_iso(value: str | None) -> str | None:
@@ -263,6 +303,14 @@ def _form_time_to_iso(value: str | None) -> str | None:
     return f"{value.strip()}{offset[:3]}:{offset[3:]}"
 
 
+def _uuid_or_none(value: str | None) -> str | None:
+    """表單的送出代碼 → 標準寫法的 UUID 字串;不是 UUID 就 None。"""
+    try:
+        return str(uuid.UUID(value)) if value else None
+    except ValueError:
+        return None
+
+
 def build_announcements_router(*, settings) -> APIRouter:
     """建立公告路由。
 
@@ -273,12 +321,18 @@ def build_announcements_router(*, settings) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["announcements"])
     mail = _mail_of(settings)
 
-    @router.post("/announcements", status_code=201)
+    @router.post(
+        "/announcements", status_code=201,
+        responses={409: {"description": "勾寄 Email、且同一把 Idempotency-Key 已用過:不建第二則、不寄第二次;"
+                                        "回 `{\"error\": \"duplicate_submit\", \"id\": 第一次那則的 id}`"}},
+    )
     def publish(
         payload: PublishRequest,
         request: Request,
         background: BackgroundTasks,
         identity=Depends(require_capability(CAP_PUBLISH_ANNOUNCEMENT)),
+        # T35e 複驗 F1:勾寄 Email 時必填(重試時沿用同一把);沒勾時不讀
+        idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
     ):
         """發布一則公告。
 
@@ -299,12 +353,18 @@ def build_announcements_router(*, settings) -> APIRouter:
         sub, _roles = identity
         # 🔴 與表單走**同一條**驗證+建立路徑(`_validate_and_create`)。
         #    各寫一份的話兩邊會漂移,而**漂移之後寬的那一邊贏**。
-        announcement_id, run_id = _validate_and_create(
-            author_sub=sub, title=payload.title, body=payload.body,
-            audience=payload.audience,
-            starts_at_raw=payload.starts_at, ends_at_raw=payload.ends_at,
-            send_email=payload.send_email, mail=mail,
-        )
+        try:
+            announcement_id, run_id = _validate_and_create(
+                author_sub=sub, title=payload.title, body=payload.body,
+                audience=payload.audience,
+                starts_at_raw=payload.starts_at, ends_at_raw=payload.ends_at,
+                send_email=payload.send_email, mail=mail,
+                submit_key=idempotency_key, key_hint=KEY_HINT_API,
+            )
+        except DuplicateSubmit as dup:
+            # 🔴 409 而不是回放 201:回放的話呼叫方以為又發了一則。告訴他第一次那則是哪一則就好。
+            log_event("announcement_duplicate_submit", sub=sub, announcement_id=str(dup.announcement_id))
+            return JSONResponse({"error": "duplicate_submit", "id": str(dup.announcement_id)}, status_code=409)
         # log 只記 id、sub、事件類型 —— 🔴 標題與內容**不進 log**(本專案紅線)
         log_event("announcement_published", sub=sub, announcement_id=announcement_id)
         if run_id is None:
@@ -432,6 +492,9 @@ def build_publish_page_router(*, settings) -> APIRouter:
                 "sub": sub,
                 # T35d:勾選框旁的人數與名冊同步時間(只有數字,沒有信箱)
                 "email": _email_panel(mail),
+                # T35e 複驗 F1:一次性送出代碼。每次算繪一個新的 —— 400 重新算繪時舊的那個沒被用掉,
+                #   換新的也無妨;連點兩下、上一頁再送(瀏覽器還原的是同一張表單)則帶著同一個 → 只寄一次。
+                "submit_key": str(uuid.uuid4()),
                 # T08c:導覽列依能力顯示入口
                 **nav_context(roles, active="publish"),
             },
@@ -465,6 +528,8 @@ def build_publish_page_router(*, settings) -> APIRouter:
         ends_at: str = Form(""),
         # T35d:勾選框送 `on`;沒勾(或停用)瀏覽器不送這個欄位。🔴 只有 `on` 算勾,其他值一律當沒勾
         send_email: str = Form(""),
+        # T35e 複驗 F1:表單算繪時發的一次性代碼(hidden)。只在勾寄信時用
+        submit_key: str = Form(""),
         _csrf=Depends(require_csrf),
         identity=Depends(require_capability(CAP_PUBLISH_ANNOUNCEMENT)),
     ):
@@ -496,7 +561,15 @@ def build_publish_page_router(*, settings) -> APIRouter:
                 starts_at_raw=_form_time_to_iso(starts_at),
                 ends_at_raw=_form_time_to_iso(ends_at),
                 send_email=want_mail, mail=mail,
+                # 表單發的一定是 UUID;不是 UUID 就是被改過或壞了 → 當成沒帶(400,請他重新整理)
+                submit_key=_uuid_or_none(submit_key), key_hint=KEY_HINT_FORM,
             )
+        except DuplicateSubmit as dup:
+            # 🔴 連點兩下 / 上一頁再送:不建第二則、不寄第二次,導到**第一次那則**的寄送狀態頁
+            log_event("announcement_duplicate_submit", sub=sub, announcement_id=str(dup.announcement_id),
+                      via="form")
+            return RedirectResponse(f"{settings.base_path}/announcements/{dup.announcement_id}/email",
+                                    status_code=303)
         except BadRequest as exc:
             # 🔴 具體訊息 + 回填已填的值。「發布失敗」四個字會讓使用者只能亂試。
             # ⚠ 共用的驗證函式用**欄位名**(`title` / `starts_at`)寫訊息 —— 那是給

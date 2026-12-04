@@ -20,22 +20,26 @@ from __future__ import annotations
 import re
 import smtplib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.authz import ROLE_READER
+from app.directory import mailable_address
 from app.models import (
     EMAIL_RUN_DONE,
     EMAIL_RUN_INTERRUPTED,
     EMAIL_RUN_SENDING,
     Announcement,
     AnnouncementEmailRun,
+    AppUser,
     DirectoryPerson,
     EmailOptout,
+    UserRole,
 )
 
 # 公告 Email 只寄給這兩個部門(含其下所有子部門)的人;站內公告照舊給全員。
@@ -48,6 +52,12 @@ SUBJECT_PREFIX = "[站內信公告] "
 # 地雷②:HELO 不得是平台對外網域(portal 契約 v1.13 的教訓:平台網域不得當任何容器的名字)
 FORBIDDEN_HELO = "catsapp.sporton.com.tw"
 SMTP_TIMEOUT_SECONDS = 30
+# T35e 複驗 D1:每位發布人每 24 小時最多寄幾則公告 Email(以寄送紀錄計數)。
+# 🔴 發布人的 session 被盜 = 用系統的正式寄件位址群發;這個上限是被盜時的損害上限。
+EMAIL_ANNOUNCEMENTS_PER_WINDOW = 3
+EMAIL_QUOTA_WINDOW = timedelta(hours=24)
+# T35e 複驗 F7:From 的 local-part 只收這些字元(本服務自己的寄件位址,不必支援完整 RFC 5322)
+_FROM_LOCAL = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 _FQDN = re.compile(r"^(?=.{4,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$")
 
 
@@ -81,11 +91,27 @@ class Recipients:
     """一次寄送的收件人。
 
     addresses — 去重後的信箱(大小寫不同視為同一個,保留第一次看到的寫法)
-    skipped   — 在範圍內(啟用、在名冊、部門符合)但沒有已驗證信箱或已退訂的人數(狀態頁的「略過」)
+    skipped   — 在範圍內(啟用、在名冊、部門符合)但這次不寄的人數(狀態頁的「略過」):
+                沒有已驗證信箱、已退訂、信箱與退訂者相同、退不了訂(帳號或 `reader` 停用)、位址形狀不合格
     """
 
     addresses: tuple[str, ...]
     skipped: int
+
+
+def _cannot_opt_out(db: Session) -> set[str]:
+    """退不了訂的人(T35e 複驗 F2):本地帳號停用、或 `reader` 被後台停用 —— 設定頁對他們回 403。
+
+    回傳: sub 的集合
+    副作用: 只讀資料庫
+    🔴 契約 §4.2b 第 8 條:寄信就要能退訂。退不了訂的人**不寄**(寄不出去比寄給不想收的人安全)。
+    ⚠ 從沒登入過本服務的人(沒有本地帳號、或只有先派的角色)照寄:他登入就會拿到 `reader`
+      (DEC-16),退訂的路是通的(計畫書 §3.2)。
+    """
+    inactive = set(db.scalars(select(AppUser.sub).where(AppUser.is_active.is_(False))))
+    reader_off = set(db.scalars(
+        select(UserRole.sub).where(UserRole.role == ROLE_READER, UserRole.enabled.is_(False))))
+    return inactive | reader_off
 
 
 def select_recipients(db: Session) -> Recipients:
@@ -95,8 +121,14 @@ def select_recipients(db: Session) -> Recipients:
     回傳: Recipients
     副作用: 只讀資料庫
 
-    🔴 SQL 只以 `enabled` / `present` 篩(紅線 ②);信箱、退訂、部門都在 Python 判斷。
+    🔴 SQL 只以 `enabled` / `present`(名冊)與帳號、角色狀態篩(紅線 ②);信箱、退訂、部門都在 Python 判斷。
        全公司名冊上千人,一次讀進來篩不是問題;而 SQL 裡出現以信箱為條件的查詢,源碼守門會紅。
+    🔴 T35e 複驗三項:
+       F6 退訂看「人」,但兩個 sub 可能掛同一個信箱 —— 退訂者的信箱(小寫)整個排除,
+          否則那個信箱經由另一個 sub 照收;
+       F2 退不了訂的人不寄(`_cannot_opt_out`);
+       F3 位址形狀用同步時的同一個函式再驗一次(`mailable_address`):修正前同步進來的壞位址
+          會讓同一批 50 人全部失敗。
     """
     rows = db.execute(
         select(DirectoryPerson.sub, DirectoryPerson.email, DirectoryPerson.org_paths)
@@ -104,13 +136,16 @@ def select_recipients(db: Session) -> Recipients:
         .order_by(DirectoryPerson.sub)
     ).all()
     opted_out = set(db.scalars(select(EmailOptout.sub)))
+    blocked = _cannot_opt_out(db)
+    opted_out_addresses = {addr.lower() for sub, addr, _paths in rows if addr and sub in opted_out}
     seen: set[str] = set()
     addresses: list[str] = []
     skipped = 0
     for sub, addr, paths in rows:
         if not in_email_scope(paths):
             continue
-        if not addr or sub in opted_out:
+        if (not addr or sub in opted_out or sub in blocked or not mailable_address(addr)
+                or addr.lower() in opted_out_addresses):
             skipped += 1
             continue
         key = addr.lower()
@@ -146,11 +181,15 @@ def mail_config(*, host: str | None, port: str | None, from_addr: str | None, he
     if not host or not from_addr or not helo:
         return None, "missing"
     port_text = (port or "").strip() or "25"
-    if not port_text.isdigit() or not 0 < int(port_text) < 65536:
+    # 🔴 T35e 複驗 F7:`"²".isdigit()` 是 True 而 `int("²")` 丟 ValueError —— 建 app 時就炸,服務起不來。
+    #    先要求純 ASCII 再 isdigit(全形數字、上標、阿拉伯數字一律 bad_port)。
+    if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) < 65536:
         return None, "bad_port"
-    # 地雷①:裸位址 —— 沒有顯示名稱(`<`、`>`)、沒有空白、恰好一個 @
-    if any(c in from_addr for c in "<>\"' \t\r\n") or from_addr.count("@") != 1 or from_addr.startswith("@") \
-            or from_addr.endswith("@"):
+    # 地雷①:裸位址。T35e 複驗 F7 起改為白名單:ASCII 的 `local@FQDN` ——
+    #   原本的黑名單放過 `,` `;`(一個 From 變成兩個位址)與非 ASCII(smtplib 送 MAIL FROM 時丟例外)。
+    local, at, domain = from_addr.partition("@")
+    if not at or not _FROM_LOCAL.match(local) or local.startswith(".") or local.endswith(".") \
+            or ".." in local or not _FQDN.match(domain):
         return None, "from_not_bare"
     if helo.lower() == FORBIDDEN_HELO:
         return None, "helo_forbidden"
@@ -196,23 +235,72 @@ def build_message(*, mail: MailConfig, title: str, body: str, link: str, setting
         "本信由系統寄出,請勿直接回覆。",
     ])
     msg.set_content(text, subtype="plain", charset="utf-8")
-    return msg.as_bytes()
+    # 🔴 T35e 複驗 F4:SMTP 的 DATA 要 CRLF(RFC 5321)。`as_bytes()` 預設用 `\n`,而 `sendmail()` 收到
+    #    bytes 時**不會**幫忙轉換(只有 str 才轉)—— 裸 LF 交給 Exchange,有的會拒收、有的會改寫。
+    return msg.as_bytes(policy=msg.policy.clone(linesep="\r\n"))
 
 
 # ── 寄送紀錄 ──────────────────────────────────────────────────────────
 class AlreadySent(Exception):
-    """這則公告已經有寄送紀錄(一則最多寄一次)。"""
+    """這則公告已經有寄送紀錄、或這個送出代碼已經用過(UNIQUE 撞到)。"""
 
 
-def start_run(db: Session, *, announcement_id, actor_sub: str, now: datetime) -> int:
+class DuplicateSubmit(Exception):
+    """同一個人、同一個送出代碼第二次送出(T35e 複驗 F1)。
+
+    announcement_id — 第一次那則公告的 id(表單導到它的狀態頁;API 在 409 裡告訴呼叫方)
+    """
+
+    def __init__(self, announcement_id) -> None:
+        super().__init__("duplicate_submit")
+        self.announcement_id = announcement_id
+
+
+def find_submission(db: Session, *, actor_sub: str, submit_key: str):
+    """這個人用這個送出代碼寄過了嗎?(T35e 複驗 F1)
+
+    回傳: 第一次那則公告的 id;沒有就 None
+    副作用: 只讀資料庫
+    ⚠ 只查**同一個人**:送出代碼是「這個人這一次送出」的識別,別人用同一個字串不相干。
+    """
+    return db.scalar(select(AnnouncementEmailRun.announcement_id).where(
+        AnnouncementEmailRun.actor_sub == actor_sub, AnnouncementEmailRun.submit_key == submit_key))
+
+
+def check_email_quota(db: Session, *, actor_sub: str, now: datetime) -> None:
+    """近 24 小時這個人寄了幾則公告 Email;到上限就拒絕(T35e 複驗 D1)。
+
+    錯誤: BadRequest(400,`email_rate_limited`);寫一行 log `rate_limited`(`sub` + `reason`)
+    副作用: PostgreSQL 上取這個人的交易鎖(`lock_quota`,同 T17 複驗 #2:先鎖再數,
+            否則同時送 N 個請求每一個都數到同一個數字)。鎖可重入,呼叫端先取過也沒關係。
+    ⚠ 以寄送紀錄計數,**中斷的也算**(信可能已經寄出一部分);不勾寄信的公告不算。
+    """
+    from app.direct import lock_quota
+    from app.oidc import log_event
+    from app.validation import BadRequest
+
+    lock_quota(db, kind="announce_email", sub=actor_sub)
+    used = db.scalar(select(func.count()).select_from(AnnouncementEmailRun).where(
+        AnnouncementEmailRun.actor_sub == actor_sub,
+        AnnouncementEmailRun.started_at > now - EMAIL_QUOTA_WINDOW))
+    if used >= EMAIL_ANNOUNCEMENTS_PER_WINDOW:
+        log_event("rate_limited", sub=actor_sub, reason="announce_email")
+        raise BadRequest("email_rate_limited",
+                         f"每 24 小時最多寄 {EMAIL_ANNOUNCEMENTS_PER_WINDOW} 則公告 Email;"
+                         "請拿掉勾選改發站內公告,或稍後再寄")
+
+
+def start_run(db: Session, *, announcement_id, actor_sub: str, now: datetime, submit_key: str) -> int:
     """開一筆寄送紀錄(`sending`)。在呼叫端的交易裡做,與公告同一次 commit。
 
+    參數: submit_key — 送出代碼(表單的一次性代碼或 API 的 `Idempotency-Key`;T35e 複驗 F1)
     回傳: 寄送紀錄 id
-    錯誤: AlreadySent —— 這則公告已經有紀錄(UNIQUE 撞到);🔴 呼叫端**不得**再寄
+    錯誤: AlreadySent —— 這則公告已經有紀錄,或同一個人的送出代碼已用過(UNIQUE 撞到);
+          🔴 呼叫端**不得**再寄,且要讓整個交易回滾(連公告一起)
     副作用: INSERT 一列 `announcement_email_run`(以 SAVEPOINT 包住,撞 UNIQUE 不會弄壞外層交易)
     """
     run = AnnouncementEmailRun(announcement_id=announcement_id, actor_sub=actor_sub,
-                               status=EMAIL_RUN_SENDING, started_at=now)
+                               status=EMAIL_RUN_SENDING, started_at=now, submit_key=submit_key)
     try:
         with db.begin_nested():
             db.add(run)
@@ -312,11 +400,18 @@ def deliver(run_id: int, *, mail: MailConfig, link: str, settings_link: str, smt
         _close(conn)
 
     with session_scope() as s:
-        run = s.get(AnnouncementEmailRun, run_id)
-        run.sent, run.failed = sent, failed
-        run.status = EMAIL_RUN_DONE
-        run.finished_at = now or datetime.now(timezone.utc)
-    log_event("announcement_email_done", announcement_id=announcement_id, sent=sent, failed=failed)
+        # 數字是事實(relay 收下了幾人),不管狀態被誰改過都寫回
+        s.execute(update(AnnouncementEmailRun).where(AnnouncementEmailRun.id == run_id)
+                  .values(sent=sent, failed=failed))
+        # 🔴 T35e 複驗 F8:狀態只從 `sending` 改成 `done`。別的行程已經標了 `interrupted`
+        #    (多 worker 時的啟動鉤子)就留著 —— 不覆寫別人的判斷;單一 worker 由 Dockerfile 寫死。
+        finished = s.execute(
+            update(AnnouncementEmailRun)
+            .where(AnnouncementEmailRun.id == run_id, AnnouncementEmailRun.status == EMAIL_RUN_SENDING)
+            .values(status=EMAIL_RUN_DONE, finished_at=now or datetime.now(timezone.utc))
+        ).rowcount
+    log_event("announcement_email_done" if finished else "announcement_email_done_after_interrupt",
+              announcement_id=announcement_id, sent=sent, failed=failed)
 
 
 def deliver_in_background(run_id: int, **kwargs) -> None:

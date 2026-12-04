@@ -39,7 +39,7 @@ from sqlalchemy.exc import IntegrityError
 from app.db import session_scope
 from app.oidc import OidcError, log_event
 from app.s2s import SCOPE_NOTIFICATION_PUSH, S2SCaller, require_s2s_scope
-from app.validation import BadRequest
+from app.validation import IDEMPOTENCY_KEY_RE, BadRequest
 
 # Keycloak 的 `sub` 是 UUID(8-4-4-4-12,十六進位)。大小寫在 RFC 4122 是不敏感的,
 # 而我方的收件匣以**小寫**字串比對 —— 所以驗形狀時不分大小寫、存的時候一律小寫。
@@ -47,10 +47,9 @@ _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 
-# `Idempotency-Key`:1–128 個**可見** ASCII 字元(0x21–0x7E,不含空白)。
-# ⚠ 不做任何正規化(不去引號、不轉大小寫):key 的比對必須逐字,
-#   正規化會讓兩把不同的 key 撞在一起 —— 而撞在一起的第二則會被當成重送。
-_IDEMPOTENCY_KEY_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
+# `Idempotency-Key`:1–128 個**可見** ASCII 字元。T35e 起規則搬到 `app/validation.py`
+# (公告寄 Email 的 API 也用它);這裡保留舊名,既有程式與註釋的引用不變。
+_IDEMPOTENCY_KEY_RE = IDEMPOTENCY_KEY_RE
 
 # body 上限。內容上限是 20000 字,而 ensure_ascii 的 JSON 一個中文字是 6 bytes
 # (`\uXXXX`),再加上主旨與欄位名 —— 256 KiB 綽綽有餘,又能擋掉離譜的請求。

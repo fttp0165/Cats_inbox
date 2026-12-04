@@ -97,7 +97,7 @@ def _announcement(db, *, title="年終盤點通知", body="12/20 下午停機盤
 def _run(db, aid):
     from app.announce_email import start_run
 
-    run_id = start_run(db, announcement_id=aid, actor_sub=ACTOR, now=NOW)
+    run_id = start_run(db, announcement_id=aid, actor_sub=ACTOR, now=NOW, submit_key=f"t35c-{aid}")
     db.commit()
     return run_id
 
@@ -327,7 +327,7 @@ def test_second_start_run_is_refused(db_session):
     aid = _announcement(db_session)
     _run(db_session, aid)
     with pytest.raises(AlreadySent):
-        start_run(db_session, announcement_id=aid, actor_sub=ACTOR, now=NOW)
+        start_run(db_session, announcement_id=aid, actor_sub=ACTOR, now=NOW, submit_key="another-key")
     db_session.rollback()
 
 

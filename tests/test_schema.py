@@ -702,9 +702,10 @@ def _insert_announcement_sql(conn) -> str:
     ), {"a": _A}).scalar_one())
 
 
+# T35e 複驗 F1:`submit_key` NOT NULL,每列給一個不重複的(UNIQUE 是 (actor_sub, submit_key))
 _INSERT_RUN = (
-    "INSERT INTO announcement_email_run (announcement_id, actor_sub, status, started_at) "
-    "VALUES (CAST(:aid AS uuid), :a, :st, now())"
+    "INSERT INTO announcement_email_run (announcement_id, actor_sub, status, started_at, submit_key) "
+    "VALUES (CAST(:aid AS uuid), :a, :st, now(), gen_random_uuid()::text)"
 )
 
 

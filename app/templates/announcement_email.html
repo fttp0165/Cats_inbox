@@ -32,7 +32,7 @@
         <li>收件人:{{ run.recipients }} 人({{ scope_label }} 營運處、有已驗證信箱、沒退訂)</li>
         <li>已寄:<strong data-sent="{{ run.sent }}">{{ run.sent }}</strong> 人</li>
         <li>失敗:<strong data-failed="{{ run.failed }}">{{ run.failed }}</strong> 人(不重寄)</li>
-        <li>略過:<strong data-skipped="{{ run.skipped }}">{{ run.skipped }}</strong> 人(在寄送範圍內,但名冊上沒有已驗證信箱或已退訂)</li>
+        <li>略過:<strong data-skipped="{{ run.skipped }}">{{ run.skipped }}</strong> 人(在寄送範圍內,但沒有已驗證信箱、已退訂,或帳號已停用)</li>
       </ul>
       <p class="small text-body-secondary mb-0">
         開始 {{ run.started_at|taipei }}{% if run.finished_at %};結束 {{ run.finished_at|taipei }}{% endif %}。

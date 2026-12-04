@@ -555,6 +555,7 @@ class AnnouncementEmailRun(Base):
     """一則公告的寄信紀錄:誰按的、寄了幾封、狀態。**不存收件人清單、不存信箱**。
 
     🔴 `announcement_id` UNIQUE:一則公告最多寄一次(計畫書 §3.4,不提供重寄)。
+    🔴 (actor_sub, submit_key) UNIQUE:同一個人同一次送出只寄一次(T35e 複驗 F1:連點兩下原本會建出兩則公告)。
     🔴 外鍵不 CASCADE:寄過信的公告刪不掉是對的(本服務目前沒有刪公告的路徑)。
     T35b 只建表;寫入在 T35c。
     """
@@ -562,6 +563,7 @@ class AnnouncementEmailRun(Base):
     __tablename__ = "announcement_email_run"
     __table_args__ = (
         UniqueConstraint("announcement_id", name="uq_announcement_email_run_announcement"),
+        UniqueConstraint("actor_sub", "submit_key", name="uq_announcement_email_run_actor_submit_key"),
         CheckConstraint(
             "status IN ('sending', 'done', 'interrupted')", name="ck_announcement_email_run_status"
         ),
@@ -581,3 +583,5 @@ class AnnouncementEmailRun(Base):
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 送出代碼:表單的一次性 UUID,或 API 的 `Idempotency-Key`(1–128 個可見 ASCII)
+    submit_key: Mapped[str] = mapped_column(String(128), nullable=False)

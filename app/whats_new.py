@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from app.authz import (
     CAP_AUDIT_MESSAGES,
     CAP_MANAGE_ROLES,
+    CAP_PUBLISH_ANNOUNCEMENT,
     CAP_READ_OWN,
     CAP_SEND_MESSAGE,
     capabilities_of,
@@ -65,6 +66,16 @@ class Release:
 
 # 🔴 由新到舊。新的一版加在**最前面**。
 RELEASES: tuple[Release, ...] = (
+    Release(
+        version="0.3.0",
+        date="2026-12-04",
+        notes=(
+            Note(CAP_READ_OWN, "公告可能同時寄到你的公司信箱(只限 CB、HY 營運處)。"
+                               "不想收 Email,到「設定」關閉;站內公告照常看得到。"),
+            Note(CAP_PUBLISH_ANNOUNCEMENT, "發布公告時可以勾「同時寄 Email」:只寄 CB、HY 營運處有已驗證信箱、"
+                                           "沒有退訂的人;寄出後會帶你到寄送狀態頁。每人每 24 小時最多 3 則。"),
+        ),
+    ),
     Release(
         version="0.2.0",
         date="2026-12-03",

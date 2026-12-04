@@ -107,7 +107,7 @@
  },
  "info": {
   "title": "cats-inbox",
-  "version": "0.2.0"
+  "version": "0.3.0"
  },
  "openapi": "3.1.0",
  "paths": {
@@ -115,6 +115,24 @@
    "post": {
     "description": "發布一則公告。\n\n能力: `publish_announcement`(**`reader` 沒有** —— DEC-16 條件 C1 的邊界)\n回傳: 201 `{\"id\": ...}`\n錯誤: 無此能力 → 403;值不合法 → 400\n副作用: INSERT 一列 `announcement`\n\n🔴 **所有驗證都在 INSERT 之前**。順序反過來(先寫再驗)的話,\n   400 的回應旁邊已經留下一列公告,而下一個查詢就會把它端出來 ——\n   而測試若只斷言狀態碼,那個實作是綠的\n   (`test_reader_cannot_publish_and_writes_nothing` 因此要數列數)。\n\n🔴 `ends_at <= starts_at` 一律 400。不擋的話發布會回 201、資料也進去了,\n   而那則公告**永遠不會出現** —— 發布者沒有任何線索知道\n   自己按的按鈕沒有作用。",
     "operationId": "publish_inbox_api_v1_announcements_post",
+    "parameters": [
+     {
+      "in": "header",
+      "name": "Idempotency-Key",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Idempotency-Key"
+      }
+     }
+    ],
     "requestBody": {
      "content": {
       "application/json": {
@@ -133,6 +151,9 @@
        }
       },
       "description": "Successful Response"
+     },
+     "409": {
+      "description": "勾寄 Email、且同一把 Idempotency-Key 已用過:不建第二則、不寄第二次;回 `{\"error\": \"duplicate_submit\", \"id\": 第一次那則的 id}`"
      },
      "422": {
       "content": {

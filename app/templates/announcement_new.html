@@ -34,6 +34,8 @@
   <form class="form-card" method="post" action="{{ base_path }}/announcements/new">
     {# 🔴 綁 session 的 CSRF token(HMAC,單向)。缺了它後端一律 403 #}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# T35e 複驗 F1:一次性送出代碼(每次算繪一個新的)。連點兩下、上一頁再送 → 同一個代碼 → 只寄一次。 #}
+    <input type="hidden" name="submit_key" value="{{ submit_key }}">
 
     <div class="mb-3">
       <label class="form-label" for="title">標題</label>
@@ -89,7 +91,7 @@
       {% else %}
         將寄給 {{ email.scope_label }} 營運處 <strong data-recipients="{{ email.recipients }}">{{ email.recipients }}</strong> 人
         {%- if email.synced_at %}(名冊 {{ email.synced_at|taipei }} 同步){% else %}(名冊從未同步){% endif %};其他人只收站內公告。
-        已寄出的信收不回來;生效時間在未來的公告不能勾。
+        已寄出的信收不回來;生效時間在未來、或失效時間已過的公告不能勾;每人每 24 小時最多寄 {{ email.per_window }} 則。
       {% endif %}
     </div>
     {% if email.ready and email.stale_days is not none %}
