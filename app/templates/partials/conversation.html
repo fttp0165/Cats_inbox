@@ -4,11 +4,14 @@
    🔴 內文是同事打的字:照常跳脫、不得加 `|safe`;換行靠 CSS `white-space: pre-wrap`,不轉 `<br>`。
    🔴 回覆表單只在「我能寄 + 對方收得到」時出現;對方收不到時的那一句與 400 的文案相同,
       **不說是哪一種情況**(停用 / 不在名冊)—— 說了,對話頁就成了「查某人離職了沒」的工具。
-   🔴 寄信處的固定提示 `send_notice` 是憲法 A.3 例外條件 ③ 的告知,不得拿掉。 #}
+   🔴 寄信處的固定提示 `send_notice` 是憲法 A.3 例外條件 ③ 的告知,不得拿掉。
+   T36:完整頁把訊息包進 `.chat-scroll`(CSS `column-reverse`:零 JS 讓它打開時停在最新一則);
+        窗不包(窗的輸出不變)。 #}
 {% import "layout/icons.html" as icons %}
 {% if messages|length >= limit %}
   <p class="empty-hint">只顯示最近 {{ limit }} 則。</p>
 {% endif %}
+{% if mode == 'full' %}<div class="chat-scroll">{% endif %}
 <ol class="conversation">
   {% for m in messages %}
     <li class="bubble {{ 'is-mine' if m.mine else 'is-theirs' }}" data-mid="{{ m.id }}">
@@ -20,6 +23,7 @@
     </li>
   {% endfor %}
 </ol>
+{% if mode == 'full' %}</div>{% endif %}
 
 <p class="conversation-refresh">
   <a class="btn-quiet" href="{{ thread_href }}{{ thread_id }}">{{ icons.icon("clock", 14) }}檢查新訊息</a>

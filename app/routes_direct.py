@@ -4,6 +4,8 @@
 T16a:開對話、回覆、對自己隱藏 —— 三個 `POST`,成功一律 303 轉回。
 T16b:找人(`/t/new`)。
 T16c:對話列表、對話內容;浮動窗的同一組頁面 + 徽章(M6 計畫書 v1.3 §3.3、§3.4)。
+T36:完整頁改兩欄 —— 左欄(搜尋 + 對話列表)在列表頁與對話頁都有;搜尋 = `POST /t/`。
+     **窗不改**(360px 的小框沒有兩欄的寬度):左欄資料只在 `mode.name == "full"` 時查。
 副作用: 經 `app/direct.py` 寫資料庫與 log。
 
 🔴 **完整頁與窗用同一組處理函式**(計畫書 §3.3 標題):`_register()` 以兩種 `_Mode` 各註冊一次,
@@ -70,6 +72,57 @@ def _unread_totals(s, sub: str) -> dict:
         "total": count_unread(s, recipient_sub=sub) + ann,
         "notify": count_unread(s, recipient_sub=sub, exclude_category=CATEGORY_DIRECT) + ann,
     }
+
+
+def _initial(label: str | None) -> str:
+    """頭像上的一個字(T36):有姓名 → 姓名第一個字(中文名優先);只有帳號 → 帳號第一個字(大寫);
+    名冊查不到 → `?`。
+
+    參數: label — `direct.person_labels` 給的「帳號 · 中文名 English」,或 None
+    ⚠ 依 `app/templating.py::account_label` 的格式切:` · ` 之後是姓名(中文名在前)。
+      格式只在那一處定義,改它的人會看到本函式的測試紅(`tests/test_chat_layout_t36.py`)。
+    """
+    if not label:
+        return "?"
+    names = label.split(" · ", 1)[1] if " · " in label else label
+    return names[:1].upper() or "?"
+
+
+def _thread_rows(s, sub: str) -> list[dict]:
+    """對話列表的資料(完整頁、窗、T36 左欄共用):未讀的串在上,其餘依最後一則新到舊;隱藏的不列。
+
+    回傳: [{"id", "peer", "initial", "last_at", "unread", "preview", "preview_mine"}, ...]
+    副作用: 無(只讀)
+    🔴 `preview` 是最後一則的**主旨**,不是內文(`direct.last_messages`)。
+    """
+    rows = direct.list_threads(s, sub=sub)
+    last = direct.last_messages(s, thread_ids=[r["id"] for r in rows])
+    labels = direct.person_labels(s, {r["other_sub"] for r in rows})
+    # 未讀在上:`sorted` 是穩定排序,同一組內保留 `list_threads` 的「最後一則新到舊」
+    rows = sorted(rows, key=lambda r: r["unread"] == 0)
+    out = []
+    for r in rows:
+        label = labels.get(r["other_sub"])
+        out.append({
+            "id": str(r["id"]),
+            "peer": label or r["other_sub"],
+            "initial": _initial(label),
+            "last_at": r["last_at"],
+            "unread": r["unread"],
+            "preview": (last.get(r["id"]) or {}).get("subject", ""),
+            "preview_mine": (last.get(r["id"]) or {}).get("sender_sub") == sub,
+        })
+    return out
+
+
+def _match(rows: list[dict], query: str) -> list[dict]:
+    """T36 搜尋:只比對**對方的標示**(帳號 · 中文名 English),不分大小寫的子字串。
+
+    🔴 **不比對 `preview`(主旨)或任何內文** —— 憲法 A.1:MVP 不做全文檢索。
+       LINE 的框是「搜尋聊天和訊息」,後半就是全文檢索;要做是修憲級的決定。
+    """
+    q = query.casefold()
+    return [r for r in rows if q in r["peer"].casefold()]
 
 
 def build_direct_router(*, settings) -> APIRouter:
@@ -174,21 +227,9 @@ def build_direct_router(*, settings) -> APIRouter:
             """
             sub, roles = identity
             with session_scope() as s:
-                rows = direct.list_threads(s, sub=sub)
-                last = direct.last_messages(s, thread_ids=[r["id"] for r in rows])
-                labels = direct.person_labels(s, {r["other_sub"] for r in rows})
+                threads = _thread_rows(s, sub)
                 totals = _unread_totals(s, sub)
-            # 未讀在上:`sorted` 是穩定排序,同一組內保留 `list_threads` 的「最後一則新到舊」
-            rows = sorted(rows, key=lambda r: r["unread"] == 0)
-            threads = [{
-                "id": str(r["id"]),
-                "peer": labels.get(r["other_sub"]) or r["other_sub"],
-                "last_at": r["last_at"],
-                "unread": r["unread"],
-                "preview": (last.get(r["id"]) or {}).get("subject", ""),
-                "preview_mine": (last.get(r["id"]) or {}).get("sender_sub") == sub,
-            } for r in rows]
-            return _render(request, roles, mode, mode.tpl_list, threads=threads,
+            return _render(request, roles, mode, mode.tpl_list, threads=threads, query="",
                            notify_count=totals["notify"], unread_total=totals["total"])
 
         @router.get(mode.thread_prefix + "{thread_id}", include_in_schema=False, response_class=HTMLResponse)
@@ -212,10 +253,17 @@ def build_direct_router(*, settings) -> APIRouter:
                 tid = str(thread.id)
                 items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
                           "created_at": m.created_at} for m in msgs]
+                # T36:完整頁的左欄。在 `open_thread` **之後**查 —— 這一串剛標已讀,左欄不該還顯示未讀數。
+                #      窗不查(沒有左欄),少兩次查詢。
+                side = {}
+                if mode.name == "full":
+                    totals = _unread_totals(s, sub)
+                    side = {"threads": _thread_rows(s, sub), "notify_count": totals["notify"]}
             return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label,
                            messages=items, show_reply_form=receivable,
                            peer_unavailable=may_send and not receivable,
-                           limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX)
+                           limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX,
+                           current_id=tid, query="", **side)
 
         @router.post(mode.thread_prefix + "{thread_id}/send", include_in_schema=False)
         def send(
@@ -239,6 +287,33 @@ def build_direct_router(*, settings) -> APIRouter:
     _register(DOCK)
 
     # ── 只有完整頁 ────────────────────────────────────────────────────
+    @router.post(FULL.list_path, include_in_schema=False, response_class=HTMLResponse)
+    def search_threads(
+        request: Request,
+        identity=Depends(require_capability(CAP_READ_OWN)),
+        _csrf=Depends(require_csrf),
+        q: str = Form(default=""),
+    ):
+        """T36 左欄搜尋:只列對方帳號 / 姓名符合的對話(只在自己的對話裡找)。
+
+        參數: q — 帳號或姓名的一部分;空白 = 全部列出
+        回傳: 200 HTML(列表頁,左欄只剩符合的;沒有符合時寫「找不到符合的對話」)
+        副作用: 無(只讀)
+        錯誤: 401 / 403(能力、CSRF)/ 400(超過 64 字、控制字元、不可見字元 —— 與找人同一個驗證)
+        🔴 以 **POST** 送出:查詢字串可能是一個人名,放在 URL 會進瀏覽器歷史、gateway 的 access log
+           與 Referer(T16b 找人同一條理由)。查詢字串**不進 log**。
+        🔴 不搜訊息內文(`_match` 的說明)。
+        ⚠ 窗沒有這個端點(`POST /dock/` → 405):窗不改版。
+        """
+        sub, roles = identity
+        query = direct.validate_query(q)
+        with session_scope() as s:
+            rows = _thread_rows(s, sub)
+            totals = _unread_totals(s, sub)
+        shown = _match(rows, query) if query else rows
+        return _render(request, roles, FULL, FULL.tpl_list, threads=shown, query=query,
+                       notify_count=totals["notify"], unread_total=totals["total"])
+
     @router.post("/t/{thread_id}/hide", include_in_schema=False)
     def hide(
         thread_id: str,

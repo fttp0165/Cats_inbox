@@ -63,6 +63,38 @@ def taipei(value: datetime | str | None) -> str:
     return dt.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
 
 
+def chat_time(value: datetime | str | None, *, now: datetime | None = None) -> str:
+    """對話列表用的短時間(T36):今天 `HH:MM`、今年 `MM-DD`、更早 `YYYY-MM-DD`(台北時間)。
+
+    參數: value — 同 `taipei`;now — 「現在」(測試注入;預設取系統時間,UTC)
+    回傳: str;None 或空字串回 `—`;看不懂的字串原樣回傳(同 `taipei` 的理由)
+    副作用: 無
+    ⚠ 「今天」以**台北的日期**判斷,不是 UTC:UTC 16:00 以後在台北已是隔天,
+      用 UTC 判會讓午夜到早上八點的訊息顯示成「昨天」的日期。
+    ⚠ 24 小時制,與全站一致(不做 LINE 的「下午 1:55」)。
+    """
+    if value is None or value == "":
+        return "—"
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    elif isinstance(value, datetime):
+        dt = value
+    else:
+        return str(value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(TAIPEI)
+    today = (now or datetime.now(timezone.utc)).astimezone(TAIPEI).date()
+    if local.date() == today:
+        return local.strftime("%H:%M")
+    if local.year == today.year:
+        return local.strftime("%m-%d")
+    return local.strftime("%Y-%m-%d")
+
+
 def identity_label(session) -> dict | None:
     """把 session 轉成頁尾「登入身分」要顯示的東西(T08e)。
 
@@ -141,6 +173,7 @@ def make_templates() -> Jinja2Templates:
         context_processors=[_identity_context, _whats_new_context],
     )
     templates.env.filters["taipei"] = taipei
+    templates.env.filters["chat_time"] = chat_time   # T36:對話列表的短時間
     # T29:頁尾標示版本。🔴 唯一來源是 `app.__version__`(第八條4 的常數,release-image 驗它 = tag = compose);
     #    模板寫死的話下一次換版頁面就會說謊而沒有測試會紅(`tests/test_ui_version.py` 第 3 支)。
     #    放 env.globals 而不是 context processor:它不隨請求變,且錯誤頁、已登出頁也拿得到。

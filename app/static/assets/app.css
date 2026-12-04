@@ -369,6 +369,62 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .reply-form { margin-top: .5rem; }
 .reply-notice { margin: .4rem 0 0; font-size: .8rem; color: var(--ink-soft); display: flex; gap: .35rem; align-items: flex-start; }
 
+/* ── T36:對話頁兩欄(只有完整頁;窗的版面不動)──────────────────────────
+   寬螢幕(≥ 992px):左欄 22rem(搜尋 + 列表)、右欄對話;整組固定一個畫面高,兩欄各自捲動。
+   窄螢幕:列表頁只見左欄、對話頁只見右欄(data-chat-view 決定)。
+   🔴 `.chat-scroll` 用 `column-reverse`:捲動的起點在底部 —— 零 JS 讓對話打開時停在最新一則
+      (`tests/test_chat_layout_t36.py` 以 Chromium 實測)。 */
+.chat { display: grid; gap: 1rem; }
+.chat-side, .chat-main {
+  min-width: 0; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: .9rem;
+}
+.chat-side-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; }
+.chat-side-title { margin: 0; font-size: 1.1rem; font-weight: 700; }
+.chat-side-head .btn { display: inline-flex; align-items: center; gap: .3rem; }
+.chat-search { display: flex; gap: .4rem; margin-bottom: .75rem; }
+.chat-search .form-control { min-width: 0; }
+/* 2026-12-04 截圖實測:22rem 的左欄裡按鈕被擠成「搜/尋」兩行、輸入框跟著被撐到 52px。
+   按鈕不縮、不折行,寬度讓給輸入框(`min-width: 0`)。 */
+.chat-search .btn { flex-shrink: 0; white-space: nowrap; }
+.chat-side .notify-row { margin-bottom: .6rem; }
+.chat-side .thread-list { gap: .2rem; }
+.chat-side .thread-row {
+  grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  padding: .5rem .55rem; border-color: transparent;
+}
+.chat-side .thread-row:hover { box-shadow: none; background: var(--brand-soft); }
+.chat-side .thread-row.is-current { background: var(--brand-soft); border-color: #c7d8f5; }
+.thread-avatar {
+  grid-row: span 2; width: 2.5rem; height: 2.5rem; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: #dbe6f7; color: var(--brand-ink); font-weight: 700; font-size: 1.05rem;
+}
+.chat-empty {
+  height: 100%; min-height: 12rem; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: .5rem; color: var(--muted); text-align: center;
+}
+.chat-empty p { margin: 0; }
+.chat-head { margin-bottom: .75rem; }
+.chat-peer { font-size: 1.35rem; overflow-wrap: anywhere; }
+.chat-scroll { display: flex; flex-direction: column-reverse; overflow-y: auto; }
+.chat-main .conversation-refresh { margin: .6rem 0 .4rem; }
+
+@media (min-width: 992px) {
+  .chat {
+    grid-template-columns: 22rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    height: calc(100vh - 12.5rem); min-height: 28rem;
+  }
+  .chat-side { overflow-y: auto; }
+  .chat-main { display: flex; flex-direction: column; min-height: 0; }
+  .chat-scroll { flex: 1 1 auto; min-height: 0; padding-right: .25rem; }
+  .chat-back { display: none; }     /* 左欄就是「所有對話」 */
+}
+@media (max-width: 991.98px) {
+  .chat[data-chat-view="thread"] .chat-side { display: none; }
+  .chat[data-chat-view="list"] .chat-main { display: none; }
+}
+
 /* ── T16c:浮動窗**自己**的文件(iframe 內);嵌入端主頁面用的是 assets/dock.css ─────── */
 .dock-body { margin: 0; background: var(--bg); color: var(--ink); font-size: .92rem; }
 .dock-head {

@@ -1,23 +1,22 @@
 {# 對話列表(T16c;M6 計畫書 v1.3 §3.3)。需 `read_own`。
-   內容在 `partials/thread_list.html`(窗用同一份)。不自動更新(§3.4 ⑤):重新整理即可。 #}
+   T36 起改兩欄:左欄 `partials/chat_side.html`(搜尋 + 列表,列表內容仍是 `partials/thread_list.html`,窗用同一份),
+   右欄在列表頁是「選一段對話」。窄螢幕(< 992px)只顯示左欄(app.css)。
+   不自動更新(§3.4 ⑤):重新整理即可。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
 {% block title %}對話{% endblock %}
-{% block main_class %}page-form{% endblock %}
+{% block main_class %}page-chat{% endblock %}
 {% block content %}
 
-  <header class="page-head">
-    <div>
-      <h1 class="page-title">對話</h1>
-      <p class="page-sub">你和同事的站內信,未讀的在上面。</p>
-    </div>
-    {% if can_send %}
-      <div class="head-actions">
-        <a class="btn btn-brand btn-sm" href="{{ new_action }}">{{ icons.icon("edit", 15) }}寫信</a>
+  <div class="chat" data-chat-view="list">
+    {% include "partials/chat_side.html" %}
+    <section class="chat-main" aria-label="對話內容">
+      <h1 class="visually-hidden">對話</h1>
+      <div class="chat-empty">
+        {{ icons.icon("mail", 28) }}
+        <p>從左邊選一段對話{% if can_send %},或按「寫信」找人開始{% endif %}。</p>
       </div>
-    {% endif %}
-  </header>
-
-  {% include "partials/thread_list.html" %}
+    </section>
+  </div>
 
 {% endblock %}
