@@ -246,6 +246,11 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         request.state.csp_nonce = nonce
         response = await call_next(request)
         ancestors = "'self'" if is_dock_path(request.url.path, settings.base_path) else "'none'"
+        # T37:`frame-src` 原本沒寫,落回 `default-src 'none'` —— 本服務的頁面不能嵌 iframe。
+        # 🔴 唯一的例外是完整對話頁(它把對話區嵌成同源 iframe,計畫書 §3.4 ⑦):由該路由在
+        #    `request.state.csp_frame_src` 標記,不是看路徑猜 —— 只有真的輸出 iframe 的那一次回應才開。
+        #    其他頁**明寫** 'none'(不靠落回),讀 CSP 的人不必知道落回規則。
+        frame_src = getattr(request.state, "csp_frame_src", "'none'")
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             f"style-src 'self' 'nonce-{nonce}'; "
@@ -253,6 +258,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             "font-src 'self'; "
             "connect-src 'self'; "
             "form-action 'self'; "
+            f"frame-src {frame_src}; "
             f"frame-ancestors {ancestors}; "
             "base-uri 'none'"
         )

@@ -6,6 +6,8 @@ T16b:找人(`/t/new`)。
 T16c:對話列表、對話內容;浮動窗的同一組頁面 + 徽章(M6 計畫書 v1.3 §3.3、§3.4)。
 T36:完整頁改兩欄 —— 左欄(搜尋 + 對話列表)在列表頁與對話頁都有;搜尋 = `POST /t/`。
      **窗不改**(360px 的小框沒有兩欄的寬度):左欄資料只在 `mode.name == "full"` 時查。
+T37:完整頁的對話區改成同源 iframe `/dock/t/{id}/feed`,以 `<meta refresh>` 每 20 秒重新載入
+     (零 JS;憲法 A.1 v1.16 的唯一例外;計畫書 §3.4 ⑦)。窗(`/dock/t/{id}`)不自動更新。
 副作用: 經 `app/direct.py` 寫資料庫與 log。
 
 🔴 **完整頁與窗用同一組處理函式**(計畫書 §3.3 標題):`_register()` 以兩種 `_Mode` 各註冊一次,
@@ -24,6 +26,7 @@ T36:完整頁改兩欄 —— 左欄(搜尋 + 對話列表)在列表頁與對話
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -39,6 +42,28 @@ from app.templating import make_templates, nav_context
 
 # 寄信處的固定提示。後半句是憲法 v1.12 A.3 例外條件 ③ 的告知,**不得拿掉**(多支測試釘住)。
 SEND_NOTICE = "站內信不是加密通訊,請勿傳送密碼或個資;管理員可依程序查閱訊息。"
+
+# ── T37:對話區自動更新(憲法 A.1 v1.16;計畫書 §3.4 ⑦)────────────────────
+# ⚠ 三個值一律在**請求當下**讀模組變數(測試以 monkeypatch 把秒數調短,Chromium 實測才跑得完)。
+FEED_REFRESH_SECONDS = 20         # 幾秒重新載入一次
+FEED_ACTIVE_SECONDS = 15 * 60     # 🔴 這麼久沒有操作就停:閒置登出最多只晚這麼久(A 案列明的取捨)
+FEED_FUTURE_SLACK = 60            # `since` 比現在晚超過這麼多 → 無效(只容許時鐘差)
+# 只收十進位整數:`1.5`、`-5`、`1;url=…` 一律不認 —— 這個值會被寫回 `<meta refresh>` 的網址裡
+_SINCE_RE = re.compile(r"\d{1,12}")
+
+
+def _feed_since(raw: str, now: int) -> int | None:
+    """`since`(這一輪自動更新從何時開始,epoch 秒)還有效就回整數,否則 None(= 停止自動更新)。
+
+    🔴 回傳的是**重新算出來的整數**,不是原字串:呼叫端拿它組 refresh 網址,原字串一個字都不回填。
+    ⚠ 沒有簽章:改網址只能延長**自己的**自動更新(自己的分頁、自己的 session),計畫段已列明。
+    """
+    if not _SINCE_RE.fullmatch(raw or ""):
+        return None
+    value = int(raw)
+    if now - value > FEED_ACTIVE_SECONDS or value > now + FEED_FUTURE_SLACK:
+        return None
+    return value
 
 
 @dataclass(frozen=True)
@@ -259,6 +284,15 @@ def build_direct_router(*, settings) -> APIRouter:
                 if mode.name == "full":
                     totals = _unread_totals(s, sub)
                     side = {"threads": _thread_rows(s, sub), "notify_count": totals["notify"]}
+            if mode.name == "full":
+                # T37:對話區是 iframe。`since` = 這次開頁的時間(開頁就是一個操作 → 重新計 15 分鐘);
+                #      `seen` = 最新一則,feed 拿它判斷「有沒有新訊息」。#latest 讓第一次載入停在最底。
+                newest = items[-1]["id"] if items else ""
+                side["feed_src"] = (f"{base}{DOCK.thread_prefix}{tid}/feed"
+                                    f"?since={int(request.app.state.clock())}&seen={newest}#latest")
+                side["feed_seconds"] = FEED_REFRESH_SECONDS
+                # 🔴 只有這一頁開 `frame-src 'self'`(`app/main.py` 的 CSP middleware 讀這個標記)
+                request.state.csp_frame_src = "'self'"
             return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label,
                            messages=items, show_reply_form=receivable,
                            peer_unavailable=may_send and not receivable,
@@ -285,6 +319,64 @@ def build_direct_router(*, settings) -> APIRouter:
 
     _register(FULL)
     _register(DOCK)
+
+    # ── 只有窗的路徑:完整對話頁的對話區(T37)───────────────────────────
+    # 🔴 放在 `/dock/` 底下是刻意的:CSP `frame-ancestors 'self'`(完整頁才嵌得進來)、窗版錯誤頁、
+    #    沒有 session 時的靜默登入,全部沿用 `silent_login.is_dock_path` —— 不新增第二個可嵌入的路徑例外。
+    @router.get(DOCK.thread_prefix + "{thread_id}/feed", include_in_schema=False, response_class=HTMLResponse)
+    def feed(
+        thread_id: str,
+        request: Request,
+        since: str = "",
+        seen: str = "",
+        paused: str = "",
+        identity=Depends(require_capability(CAP_READ_OWN)),
+    ):
+        """完整對話頁裡的對話區:訊息泡泡 + `<meta refresh>`。
+
+        參數: since — 這一輪自動更新的起點(epoch 秒,見 `_feed_since`);
+              seen — 上一次看到的最新一則 id;paused — "1" = 使用者按了暫停
+        回傳: 200 HTML(三種狀態:自動更新中 / 已暫停 / 已停止)
+        副作用: UPDATE 寄給我且未讀的那幾則(與 `/t/{id}` 相同的 `direct.open_thread`;畫面上看到了)
+        錯誤: 401 / 403 / 404(不是參與者、id 不對;零寫入)
+        🔴 refresh 網址**不帶 #**:Chromium 實測,帶 # 的 refresh 只是頁內跳轉、不會重新載入;
+           不帶 # 的同網址 refresh 會保留捲動位置(往上翻舊訊息不會被拉回)。
+        🔴 有新訊息(最新一則 ≠ `seen`,含 `seen` 不合法)→ 0 秒跳到 `…&seen=<新的>#latest`:
+           網址變了,所以是一次完整載入,#latest 生效 —— 新訊息一定在畫面內。
+           ⚠ 跳轉沿用原本的 `since`:對方傳訊息不算**我的**操作,不得把 15 分鐘往後推。
+        🔴 refresh 與連結裡的值全是伺服器算的(`since` 重算整數、`seen` 取資料庫 id),不回填查詢字串。
+        """
+        sub, roles = identity
+        now = int(request.app.state.clock())
+        with session_scope() as s:
+            thread, msgs = direct.open_thread(s, thread_id=thread_id, sub=sub)
+            peer = direct.peer_of(s, thread=thread, sub=sub)
+            label = direct.person_labels(s, {peer}).get(peer) or peer
+            tid = str(thread.id)
+            items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
+                      "created_at": m.created_at} for m in msgs]
+        newest = items[-1]["id"] if items else ""
+        start = _feed_since(since, now)
+        feed_url = f"{base}{DOCK.thread_prefix}{tid}/feed"
+
+        def _at(origin: int, *, pause: bool = False) -> str:
+            return f"{feed_url}?since={origin}&seen={newest}" + ("&paused=1" if pause else "")
+
+        refresh = None
+        if paused == "1":
+            state = "paused"
+        elif start is None:
+            state = "stopped"
+        else:
+            state = "active"
+            refresh = (f"0;url={_at(start)}#latest" if seen != newest
+                       else f"{FEED_REFRESH_SECONDS};url={_at(start)}")
+        return _render(request, roles, DOCK, "dock/feed.html", thread_id=tid, peer=label,
+                       messages=items, limit=direct.CONVERSATION_LIMIT, state=state, refresh=refresh,
+                       refresh_seconds=FEED_REFRESH_SECONDS,
+                       pause_href=(_at(start, pause=True) + "#latest") if start is not None else "",
+                       # 「繼續」以按下去的當下重新計時:按下去就是一個操作
+                       resume_href=_at(now) + "#latest")
 
     # ── 只有完整頁 ────────────────────────────────────────────────────
     @router.post(FULL.list_path, include_in_schema=False, response_class=HTMLResponse)

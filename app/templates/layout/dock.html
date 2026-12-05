@@ -18,6 +18,7 @@
   <style nonce="{{ request.state.csp_nonce }}">
     :root { color-scheme: light; }
   </style>
+  {% block head_extra %}{% endblock %}
 </head>
 <body class="dock-body {% block body_class %}{% endblock %}">
 {% block body %}

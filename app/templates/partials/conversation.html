@@ -1,33 +1,27 @@
 {# 一串對話的內容 + 回覆(T16c):完整頁 `thread.html` 與窗 `dock/thread.html` 共用。
    需要:messages(舊 → 新)、peer、thread_id、thread_href、show_reply_form、peer_unavailable、
          send_notice、csrf_token、body_max、limit。
-   🔴 內文是同事打的字:照常跳脫、不得加 `|safe`;換行靠 CSS `white-space: pre-wrap`,不轉 `<br>`。
+   🔴 內文的跳脫規則在 `partials/bubbles.html`。
    🔴 回覆表單只在「我能寄 + 對方收得到」時出現;對方收不到時的那一句與 400 的文案相同,
       **不說是哪一種情況**(停用 / 不在名冊)—— 說了,對話頁就成了「查某人離職了沒」的工具。
    🔴 寄信處的固定提示 `send_notice` 是憲法 A.3 例外條件 ③ 的告知,不得拿掉。
-   T36:完整頁把訊息包進 `.chat-scroll`(CSS `column-reverse`:零 JS 讓它打開時停在最新一則);
-        窗不包(窗的輸出不變)。 #}
+   T36:完整頁把訊息包進可捲動的容器;窗不包(窗的輸出不變)。
+   T37:完整頁的訊息改成同源 iframe(`dock/feed.html`,每 20 秒自己重新載入,計畫書 §3.4 ⑦),
+        需要 feed_src、feed_seconds;回覆框**不進** iframe(重新載入不能把打到一半的字清掉)。
+        窗照舊:泡泡直接在頁上 +「檢查新訊息」(窗嵌在每個 App 上,自動更新會讓所有 App 的閒置分頁一起續期)。 #}
 {% import "layout/icons.html" as icons %}
+{% if mode == 'full' %}
+<iframe class="chat-feed" src="{{ feed_src }}" title="與 {{ peer }} 的對話內容(每 {{ feed_seconds }} 秒自動更新)"></iframe>
+{% else %}
 {% if messages|length >= limit %}
   <p class="empty-hint">只顯示最近 {{ limit }} 則。</p>
 {% endif %}
-{% if mode == 'full' %}<div class="chat-scroll">{% endif %}
-<ol class="conversation">
-  {% for m in messages %}
-    <li class="bubble {{ 'is-mine' if m.mine else 'is-theirs' }}" data-mid="{{ m.id }}">
-      <div class="bubble-meta">
-        <span class="bubble-who">{{ '你' if m.mine else peer }}</span>
-        <span class="bubble-time">{{ m.created_at|taipei }}</span>
-      </div>
-      <p class="bubble-body">{{ m.body }}</p>
-    </li>
-  {% endfor %}
-</ol>
-{% if mode == 'full' %}</div>{% endif %}
+{% include "partials/bubbles.html" %}
 
 <p class="conversation-refresh">
   <a class="btn-quiet" href="{{ thread_href }}{{ thread_id }}">{{ icons.icon("clock", 14) }}檢查新訊息</a>
 </p>
+{% endif %}
 
 {% if show_reply_form %}
   <form class="reply-form" method="post" action="{{ thread_href }}{{ thread_id }}/send">

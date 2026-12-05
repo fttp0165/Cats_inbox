@@ -76,7 +76,9 @@ def test_thread_page_has_sidebar_listing_every_thread_and_marks_current(app_clie
     cur = re.findall(r'<a class="thread-row[^"]*"[^>]*>', side)
     current = [x for x in cur if 'aria-current="page"' in x]
     assert len(current) == 1 and f'/inbox/t/{a}' in current[0] and "is-current" in current[0]
-    assert "午餐吃什麼" in main, "右欄是這段對話"
+    # T37:右欄的訊息在 iframe(`/inbox/dock/t/{id}/feed`)裡 —— 驗「右欄嵌的是這段對話」,內容改在 feed 上驗
+    assert f'<iframe class="chat-feed" src="/inbox/dock/t/{a}/feed?' in main, "右欄是這段對話"
+    assert "午餐吃什麼" in http.get(f"/inbox/dock/t/{a}/feed").text
     assert 'class="chat"' in html and 'data-chat-view="thread"' in html
 
 
@@ -235,23 +237,24 @@ def test_search_only_sees_my_own_threads(app_client, db_session):
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 驗收 5(伺服器端那一半):對話包在可捲動的容器裡,只有完整頁
+# 驗收 5(伺服器端那一半):完整頁的對話區是可捲動的 iframe,只有完整頁
+#   T37(2026-12-05)起由 `.chat-scroll` 改為 iframe(`tests/test_feed_t37.py` 驗細節)
 # ═══════════════════════════════════════════════════════════════════
-def test_conversation_is_wrapped_in_scroll_container_on_full_page_only(app_client, db_session):
+def test_conversation_area_is_feed_iframe_on_full_page_only(app_client, db_session):
     http, _ = _ready(app_client, db_session)
     a, _b = _two_threads(db_session)
     full = http.get(f"/inbox/t/{a}").text
-    assert re.search(r'<div class="chat-scroll"[^>]*>\s*<ol class="conversation"', full)
+    assert re.search(rf'<iframe class="chat-feed" src="/inbox/dock/t/{a}/feed\?', full)
     dock = http.get(f"/inbox/dock/t/{a}").text
-    assert "chat-scroll" not in dock
+    assert "chat-feed" not in dock and "<iframe" not in dock
 
 
-def test_css_has_two_pane_and_bottom_anchored_scroll_rules(app_client):
+def test_css_has_two_pane_and_feed_rules(app_client):
+    """T37 起對話區是 iframe(開在最底靠 feed 的 `#latest`),不再用 `column-reverse` 捲動容器。"""
     http, _ = app_client
     css = http.get("/inbox/assets/app.css").text
-    assert re.search(r"\.chat-scroll\s*\{[^}]*flex-direction:\s*column-reverse", css), \
-        "零 JS 讓捲動容器開在最底"
     assert ".chat-side" in css and ".chat-main" in css
+    assert re.search(r"\.chat-feed\s*\{", css), "iframe 填滿右欄"
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -362,12 +365,14 @@ def test_browser_conversation_opens_scrolled_to_latest(live, browser, db_session
     page = ctx.new_page()
     _browser_login(page, origin, authz)
     page.goto(f"{origin}/inbox/t/{tid}")
-    box = page.query_selector(".chat-scroll").bounding_box()
-    last = page.query_selector("ol.conversation > li:last-child").bounding_box()
-    first = page.query_selector("ol.conversation > li:first-child").bounding_box()
-    assert box["y"] <= last["y"] and last["y"] + last["height"] <= box["y"] + box["height"] + 1, \
-        "最新一則在捲動容器的可見範圍內"
-    assert first["y"] < box["y"], "最舊的在上面、要往上捲才看得到"
+    page.wait_for_timeout(300)
+    # T37:對話在 iframe 裡(feed 靠 #latest 開在最底);量 iframe 文件自己的座標
+    frame = next(f for f in page.frames if "/feed" in f.url)
+    vh = frame.evaluate("innerHeight")
+    last = frame.evaluate("document.querySelector('ol.conversation > li:last-child').getBoundingClientRect().toJSON()")
+    first = frame.evaluate("document.querySelector('ol.conversation > li:first-child').getBoundingClientRect().toJSON()")
+    assert 0 <= last["top"] and last["bottom"] <= vh + 1, "最新一則在可見範圍內"
+    assert first["top"] < 0, "最舊的在上面、要往上捲才看得到"
     assert _visible(page, "form.reply-form textarea"), "輸入框在畫面上,不用捲到頁尾"
     ctx.close()
 

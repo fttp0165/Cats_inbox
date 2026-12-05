@@ -151,7 +151,9 @@ def test_thread_page_old_to_new_and_marks_only_mine_read(app_client, db_session)
 
     r = http.get(f"/inbox/t/{tid}")
     assert r.status_code == 200, r.text[:300]
-    assert _mids(r.text) == [str(first), str(second)], "舊 → 新"
+    # T37:完整頁的訊息在 iframe(`/inbox/dock/t/{id}/feed`)裡;順序改在 feed 上驗(同一件事,換位置)
+    feed = http.get(f"/inbox/dock/t/{tid}/feed")
+    assert _mids(feed.text) == [str(first), str(second)], "舊 → 新"
     db_session.expire_all()
     got = {m.id: m.is_read for m in db_session.scalars(select(Message).where(Message.thread_id == tid))}
     assert got[first] is True, "寄給我的 → 已讀"
@@ -175,8 +177,9 @@ def test_thread_page_reply_form_notice_check_link_and_hide(app_client, db_sessio
     html = http.get(f"/inbox/t/{tid}").text
     assert f'action="/inbox/t/{tid}/send"' in html, "回覆表單"
     assert NOTICE in html, "🔴 憲法 A.3 例外條件 ③ 的告知不得拿掉"
-    # 連結文字前面有一個 <svg> 圖示:比對「同一個 <a> 裡」有這幾個字,不要求文字緊貼 `>`
-    assert re.search(rf'href="/inbox/t/{tid}"[^>]*>(?:(?!</a>).)*檢查新訊息', html, re.S), "「檢查新訊息」= 連回本頁"
+    # T37 起完整頁不再有「檢查新訊息」:對話區是每 20 秒自己更新的 iframe(窗裡仍有那個連結,test_dock 驗)
+    assert re.search(rf'<iframe class="chat-feed" src="/inbox/dock/t/{tid}/feed\?since=\d+&amp;seen=[0-9a-f-]{{36}}#latest"', html), \
+        "對話區 = 自動更新的 iframe"
     assert f'action="/inbox/t/{tid}/hide"' in html, "隱藏按鈕"
     assert 'name="csrf_token"' in html
 
@@ -192,7 +195,8 @@ def test_thread_page_no_reply_form_when_peer_cannot_receive_and_no_rejection_log
     capsys.readouterr()
 
     html = http.get(f"/inbox/t/{tid}").text
-    assert "停用前寄的" in html, "舊對話仍可讀"
+    # T37:訊息內容在 feed(iframe)裡
+    assert "停用前寄的" in http.get(f"/inbox/dock/t/{tid}/feed").text, "舊對話仍可讀"
     assert f"/inbox/t/{tid}/send" not in html, "收不到的人不顯示回覆表單"
     assert "對方目前無法接收站內信" in html
     for word in ("停用", "離職", "名冊"):
@@ -223,7 +227,7 @@ def test_names_strip_bidi_and_zero_width_in_list_thread_and_inbox(app_client, db
     p.username = "u-⁦peer"
     db_session.commit()
     tid = _seed_thread(db_session, PEER, ME)
-    for path in ("/inbox/t/", f"/inbox/t/{tid}", "/inbox/"):
+    for path in ("/inbox/t/", f"/inbox/t/{tid}", f"/inbox/dock/t/{tid}/feed", "/inbox/"):
         html = http.get(path).text
         assert "王小明" in html, f"{path} 沒有顯示剔除後的姓名"
         assert "u-peer" in html, f"{path} 沒有顯示剔除後的帳號"

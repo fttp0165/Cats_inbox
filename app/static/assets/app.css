@@ -372,8 +372,9 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 /* ── T36:對話頁兩欄(只有完整頁;窗的版面不動)──────────────────────────
    寬螢幕(≥ 992px):左欄 22rem(搜尋 + 列表)、右欄對話;整組固定一個畫面高,兩欄各自捲動。
    窄螢幕:列表頁只見左欄、對話頁只見右欄(data-chat-view 決定)。
-   🔴 `.chat-scroll` 用 `column-reverse`:捲動的起點在底部 —— 零 JS 讓對話打開時停在最新一則
-      (`tests/test_chat_layout_t36.py` 以 Chromium 實測)。 */
+   T37:對話區是同源 iframe(`.chat-feed`,每 20 秒自己重新載入);打開時停在最新一則靠 feed 的
+        `#latest`(取代 T36 的 `column-reverse` 捲動容器 —— Chromium 實測,那種容器每次重新載入都被拉回最底,
+        往上翻的舊訊息看不完)。iframe 內的樣式在下方 `.feed-` 區塊。 */
 .chat { display: grid; gap: 1rem; }
 .chat-side, .chat-main {
   min-width: 0; background: var(--surface); border: 1px solid var(--line);
@@ -407,8 +408,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .chat-empty p { margin: 0; }
 .chat-head { margin-bottom: .75rem; }
 .chat-peer { font-size: 1.35rem; overflow-wrap: anywhere; }
-.chat-scroll { display: flex; flex-direction: column-reverse; overflow-y: auto; }
-.chat-main .conversation-refresh { margin: .6rem 0 .4rem; }
+/* 窄螢幕沒有固定高度(憲法 v1.15 不做手機版):給 iframe 一個夠讀的高度 */
+.chat-feed { display: block; width: 100%; border: 0; height: 60vh; min-height: 20rem; background: var(--surface); }
 
 @media (min-width: 992px) {
   .chat {
@@ -417,7 +418,7 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
   }
   .chat-side { overflow-y: auto; }
   .chat-main { display: flex; flex-direction: column; min-height: 0; }
-  .chat-scroll { flex: 1 1 auto; min-height: 0; padding-right: .25rem; }
+  .chat-feed { flex: 1 1 auto; height: auto; min-height: 0; }
   .chat-back { display: none; }     /* 左欄就是「所有對話」 */
 }
 @media (max-width: 991.98px) {
@@ -438,6 +439,18 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .dock-head-actions { margin-left: auto; display: inline-flex; gap: .6rem; white-space: nowrap; }
 .dock-link { font-size: .8rem; color: var(--brand-ink); text-decoration: none; display: inline-flex; align-items: center; gap: .2rem; }
 .dock-main { padding: .75rem; }
+/* T37:完整對話頁的對話區(`dock/feed.html`,iframe 內)。底色與外層右欄相同,看不出是另一份文件。 */
+.dock-body.feed-body { background: var(--surface); font-size: 1rem; }
+/* 🔴 Bootstrap 的 reboot 對 :root 設 `scroll-behavior: smooth` —— `#latest` 會「慢慢捲」到底(Chromium 實測約 0.8 秒),
+   每 20 秒、每則新訊息都捲一次動畫。這份文件只有「停在最底」與「保留原位」兩種需要,一律立即。 */
+:root:has(> body.feed-body) { scroll-behavior: auto; }
+.feed-main { padding: .25rem .5rem .25rem 0; }
+.feed-status {
+  margin: .75rem 0 .25rem; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .9rem;
+  font-size: .8rem; color: var(--muted);
+}
+.feed-status span { display: inline-flex; align-items: center; gap: .3rem; }
+.feed-status a { color: var(--brand-ink); }
 .dock-main .form-card { padding: .85rem; }
 .dock-main .bubble { max-width: 92%; }
 .dock-error { text-align: center; padding: 1.25rem .5rem; }
