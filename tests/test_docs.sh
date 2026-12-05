@@ -58,6 +58,10 @@ if [ -f CLAUDE.md ]; then
   grep -q "動到誰的東西" CLAUDE.md \
     && ok "第九條13「動到誰的東西」在案" \
     || ng "CLAUDE.md" "缺第九條13 —— 對別的專案擁有的資源下指令時無處標示"
+  # 第九條14(v1.17):問題必須編號、交付的文件標題號
+  grep -q "問 Benny 的每一個問題都要有編號" CLAUDE.md \
+    && ok "第九條14「問題必須編號」在案" \
+    || ng "CLAUDE.md" "缺第九條14 —— 回「選 A」看不出是哪一題的 A"
   grep -q "Cats VM" CLAUDE.md \
     && ok "A.4 已填指令位置的實際值" \
     || ng "CLAUDE.md" "A.4 未填平台/工作目錄實際值(條文無法執行)"
@@ -298,6 +302,54 @@ case "$STAMP_CMP" in
   # 🔴 空輸出 = 守門自己沒跑起來(找不到直譯器、腳本出錯)。沒驗不算通過 —— 一律紅。
   "")  ng "文件時間戳" "守門自己沒跑起來(找不到直譯器或腳本出錯)" ;;
   *)   ng "文件時間戳" "${STAMP_CMP#NG }" ;;
+esac
+
+echo "[10] 問題編號:文件標的題號必須在問題清單上(憲法第九條14)"
+
+# 🔴 文件檔頭的 `**對應問題:** Qnnn` 是給人回頭找「這是哪一題的決定」用的;
+#    題號若沒登記(打錯號、忘了登記),那一行看起來完整,而它指向的東西不存在 ——
+#    不會有任何錯誤訊息。清單上的題號重複也一樣:同一個號兩個意思,正是第九條14 要解的事。
+# ⚠ 兩個數量下限(清單至少一題、至少一份文件標了題號):解析失敗會讓兩邊都空,
+#    而**空集合的「全部都有登記」是真的** —— 本檔 [2] [9] 記過同一個形狀。
+QNO_CMP="$("${PY:-python3}" - <<'GATE'
+import pathlib
+import re
+
+reg_file = pathlib.Path("docs/問題清單.md")
+if not reg_file.is_file():
+    print("NG docs/問題清單.md 不存在")
+    raise SystemExit
+rows = re.findall(r"^\| (Q\d{3}) \|", reg_file.read_text(encoding="utf-8"), re.M)
+dup = sorted({q for q in rows if rows.count(q) > 1})
+
+files = [p for p in [pathlib.Path("CLAUDE.md"), pathlib.Path("README.md")] if p.is_file()]
+files += sorted(pathlib.Path("docs").rglob("*.md"))
+REF = re.compile(r"^\*\*對應問題:\*\*(.*)$", re.M)
+refs, missing = 0, []
+for p in files:
+    for line in REF.findall(p.read_text(encoding="utf-8")):
+        for q in re.findall(r"Q\d{3}", line):
+            refs += 1
+            if q not in rows:
+                missing.append(f"{p}:{q} 不在 docs/問題清單.md")
+
+problems = []
+if not rows:
+    problems.append("docs/問題清單.md 解析不到任何題號列(守門會變成空檢查)")
+if refs == 0:
+    problems.append("沒有任何文件標 **對應問題:** Qnnn(解析可能失敗;守門會變成空檢查)")
+problems += [f"題號重複:{q}" for q in dup]
+problems += missing
+if problems:
+    print("NG " + ";".join(problems))
+else:
+    print(f"OK 清單 {len(rows)} 題;文件標的 {refs} 個題號都已登記、無重號")
+GATE
+)"
+case "$QNO_CMP" in
+  OK*) ok "${QNO_CMP#OK }" ;;
+  "")  ng "問題編號" "守門自己沒跑起來(找不到直譯器或腳本出錯)" ;;
+  *)   ng "問題編號" "${QNO_CMP#NG }" ;;
 esac
 
 echo ""
