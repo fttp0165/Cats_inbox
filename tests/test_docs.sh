@@ -58,10 +58,14 @@ if [ -f CLAUDE.md ]; then
   grep -q "動到誰的東西" CLAUDE.md \
     && ok "第九條13「動到誰的東西」在案" \
     || ng "CLAUDE.md" "缺第九條13 —— 對別的專案擁有的資源下指令時無處標示"
-  # 第九條14(v1.17):問題必須編號、交付的文件標題號
-  grep -q "問 Benny 的每一個問題都要有編號" CLAUDE.md \
+  # 第九條14(v1.17 立;v1.18 改格式):問題必須編號、交付的文件標題號
+  grep -q "每一個問題都要有編號" CLAUDE.md \
     && ok "第九條14「問題必須編號」在案" \
     || ng "CLAUDE.md" "缺第九條14 —— 回「選 A」看不出是哪一題的 A"
+  # v1.18(Q005-A):格式與 cats-portal v1.46 / PLM_HY 第四條10 同一套 —— 同一題跨專案才對得上號
+  grep -q 'Q-YYYYMMDD-HHMM' CLAUDE.md && grep -q 'cats-portal 憲法 v1.46' CLAUDE.md \
+    && ok "第九條14 編號格式 Q-YYYYMMDD-HHMM(與 cats-portal / PLM_HY 一致)在案" \
+    || ng "CLAUDE.md" "第九條14 的編號格式未對齊 cats-portal v1.46(Q-YYYYMMDD-HHMM)—— 跨專案的同一題會對不上號"
   grep -q "Cats VM" CLAUDE.md \
     && ok "A.4 已填指令位置的實際值" \
     || ng "CLAUDE.md" "A.4 未填平台/工作目錄實際值(條文無法執行)"
@@ -319,7 +323,20 @@ reg_file = pathlib.Path("docs/問題清單.md")
 if not reg_file.is_file():
     print("NG docs/問題清單.md 不存在")
     raise SystemExit
-rows = re.findall(r"^\| (Q\d{3}) \|", reg_file.read_text(encoding="utf-8"), re.M)
+# v1.18 起新題用 `Q-YYYYMMDD-HHMM`(批次 `-1`、`-2`;同分鐘撞號 `-b`);v1.17 的 `Qnnn` 是舊號,照原號引用。
+#   新格式放在交替式的前面:`Q\d{3}` 不會吃到 `Q-…`(Q 後面是 `-`),但順序寫明比較不會被改壞。
+QRE = r"Q-\d{8}-\d{4}(?:-\d+)?(?:-b)?|Q\d{3}"
+rows = re.findall(r"^\| (" + QRE + r") \|", reg_file.read_text(encoding="utf-8"), re.M)
+# 🔴 新格式的號碼就是時間:月份 13、25 點這種號碼對不回「哪一天問的」,等於打錯號
+import datetime
+bad_time = []
+for q in rows:
+    m = re.match(r"Q-(\d{8})-(\d{4})", q)
+    if m:
+        try:
+            datetime.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M")
+        except ValueError:
+            bad_time.append(q)
 dup = sorted({q for q in rows if rows.count(q) > 1})
 
 files = [p for p in [pathlib.Path("CLAUDE.md"), pathlib.Path("README.md")] if p.is_file()]
@@ -328,7 +345,7 @@ REF = re.compile(r"^\*\*對應問題:\*\*(.*)$", re.M)
 refs, missing = 0, []
 for p in files:
     for line in REF.findall(p.read_text(encoding="utf-8")):
-        for q in re.findall(r"Q\d{3}", line):
+        for q in re.findall(QRE, line):
             refs += 1
             if q not in rows:
                 missing.append(f"{p}:{q} 不在 docs/問題清單.md")
@@ -337,8 +354,9 @@ problems = []
 if not rows:
     problems.append("docs/問題清單.md 解析不到任何題號列(守門會變成空檢查)")
 if refs == 0:
-    problems.append("沒有任何文件標 **對應問題:** Qnnn(解析可能失敗;守門會變成空檢查)")
+    problems.append("沒有任何文件標 **對應問題:**(解析可能失敗;守門會變成空檢查)")
 problems += [f"題號重複:{q}" for q in dup]
+problems += [f"題號不是有效的日期時間:{q}" for q in bad_time]
 problems += missing
 if problems:
     print("NG " + ";".join(problems))

@@ -1,8 +1,8 @@
 # cats-inbox v0.3.0 Release 內容
 
 **建立日期:** 2026-12-04 11:07
-**最後更新:** 2026-12-05 09:45
-**版本:** v1.4
+**最後更新:** 2026-12-05 10:24
+**版本:** v1.5
 
 > 貼到 GitHub Release 頁用。在 GitHub 上打開本檔,區塊右上角有複製鈕。
 > 🔴 Release 頁的 **Choose a tag** 一律從下拉選單點**已存在的** tag(命令列 `git tag -a` 推上的);不要打字新建(發版 SOP §2、§5 第 7 項)。
@@ -33,7 +33,7 @@ v0.3.0 — 公告可選擇同時寄 Email(只寄 CB、HY;可退訂)
 - 🔴 **有 migration**:SOP §4.1 ① `backup.sh` + `restore-drill.sh`(**一致才往下**)→ §4 compose 整份換成本版 → `up -d` → §4.1 ② `alembic upgrade head` → gateway reload。
 - 換版重建容器 → 所有人被登出一次;容器重建後必 `docker exec portal-gateway nginx -s reload`。
 - 驗證點:`/inbox/health` 回 `0.3.0`;`alembic current` = `0006 (head)`;啟動 log `email_config` 為 `status=ready`;發布頁有「同時寄 Email」勾選框與人數;設定頁有 Email 開關。
-- ⚠ **要有人收得到,portal 名冊要帶 `email_verified`**(portal ~~`0.2.25`~~ **`0.2.26`**,EXT-17;PR #230 合併時改號 —— main 的 0.2.25 已給另一批)。portal 沒換版前本版照樣能換:所有人的信箱存 NULL,發布頁顯示可寄 0 人。
+- ⚠ **要有人收得到,portal 名冊要帶 `email_verified`**(portal ~~`0.2.25`~~ ~~`0.2.26`~~ **`0.2.28`**,EXT-17;PR #230 兩次併 main 改號 —— main 的 0.2.25–0.2.27 已給另外三批)。portal 沒換版前本版照樣能換:所有人的信箱存 NULL,發布頁顯示可寄 0 人。
 - 🔴 **驗收 = 發一則勾寄 Email 的公告,自己實際收到**;relay 回 `250` 不算。
 - 要先關掉寄信:`.env` 的 `INBOX_SMTP_HOST` 清空再 `up -d`(勾選框反灰,站內公告照常)。
 - 退版:換回備份的 compose 後 `up -d`、gateway reload,**不 downgrade**。
@@ -48,6 +48,7 @@ v0.3.0 — 公告可選擇同時寄 Email(只寄 CB、HY;可退訂)
 
 | 版本 | 日期 | 修改人 | 摘要 |
 |---|---|---|---|
+| v1.5 | 2026-12-05 | Claude | portal 版號 0.2.26 → **0.2.28**(**Q006**,PR #230 第二次併 main)。⚠ GitHub Release 頁上已貼的文字仍寫 0.2.25,要改得由 Benny 在 GitHub UI 編輯 |
 | v1.4 | 2026-12-05 | Claude | portal 版號 0.2.25 → **0.2.26**(**Q002**,PR #230 合併 main 時改號)。⚠ GitHub Release 頁上已貼的舊文字仍寫 0.2.25 |
 | v1.3 | 2026-12-04 | Claude | 測試段回填 tag 觸發的 `ci` #142、`release-image` #11 與 GHCR 實查 |
 | v1.2 | 2026-12-04 | Claude | 測試段回填 CI run #140(`8d50a2d`) |
