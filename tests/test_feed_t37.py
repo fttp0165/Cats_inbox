@@ -326,4 +326,15 @@ def test_browser_feed_keeps_reading_position_and_shows_new_message(live, browser
 try:
     from tests.test_dock_browser import browser, live  # noqa: E402,F401
 except pytest.skip.Exception:  # 沒有 playwright 套件:Chromium 測試一併 skip
-    pass
+    # 🔴 根本原因(D12,2026-12-06):原本這裡只有 `pass` —— 沒有 playwright 的環境(CI)
+    #    根本沒有 `live` / `browser` 這兩個 fixture,pytest 回的是 setup **ERROR**
+    #    (`fixture 'live' not found`)而不是 skip,CI #151–#160 因此全紅。
+    #    本機裝了 playwright 所以一直是綠的 —— 只看本機全套看不到這個錯。
+    #    做法照 `test_chat_layout_t36.py`:補兩個佔位 fixture,沒有 playwright 時讓那支測試 skip。
+    @pytest.fixture()
+    def live():
+        pytest.skip("playwright 未安裝")
+
+    @pytest.fixture()
+    def browser():
+        pytest.skip("playwright 未安裝")
