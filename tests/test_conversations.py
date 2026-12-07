@@ -177,7 +177,7 @@ def test_thread_page_reply_form_notice_check_link_and_hide(app_client, db_sessio
     html = http.get(f"/inbox/t/{tid}").text
     assert f'action="/inbox/t/{tid}/send"' in html, "回覆表單"
     assert NOTICE in html, "🔴 憲法 A.3 例外條件 ③ 的告知不得拿掉"
-    # T37 起完整頁不再有「檢查新訊息」:對話區是每 20 秒自己更新的 iframe(窗裡仍有那個連結,test_dock 驗)
+    # T37 起完整頁不再有「檢查新訊息」:對話區是每 5 秒自己更新的 iframe(窗裡仍有那個連結,test_dock 驗)
     assert re.search(rf'<iframe class="chat-feed" src="/inbox/dock/t/{tid}/feed\?since=\d+&amp;seen=[0-9a-f-]{{36}}#latest"', html), \
         "對話區 = 自動更新的 iframe"
     assert f'action="/inbox/t/{tid}/hide"' in html, "隱藏按鈕"

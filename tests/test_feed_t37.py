@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""T37:完整對話頁的對話區每 20 秒自動更新(A 案,零 JS)。
+"""T37:完整對話頁的對話區自動更新(A 案,零 JS);T38 起每 5 秒(原 20 秒,Q-20261207-1453)。
 
 計畫段:`docs/dev-logs/2026-12-05_T37_對話區自動更新.md`(驗收 1–6);
 規格:`docs/plans/人對人站內信計畫書.md` v1.6 §3.4 ⑦;憲法 A.1 v1.16。
@@ -105,7 +105,7 @@ def test_only_full_thread_page_may_frame_same_origin(app_client, db_session):
 # ═══════════════════════════════════════════════════════════════════
 # 驗收 2:feed 本身
 # ═══════════════════════════════════════════════════════════════════
-def test_feed_lists_messages_and_refreshes_every_20s_to_same_url_without_fragment(app_client, db_session):
+def test_feed_lists_messages_and_refreshes_every_5s_to_same_url_without_fragment(app_client, db_session):
     http, _tok = _ready(app_client, db_session)
     tid, old, newest = _thread_with_two(db_session)
     now = _now(http)
@@ -114,7 +114,8 @@ def test_feed_lists_messages_and_refreshes_every_20s_to_same_url_without_fragmen
     assert "frame-ancestors 'self'" in r.headers["content-security-policy"], "要嵌得進完整頁"
     assert _mids(r.text) == [old, newest], "舊 → 新"
     secs, url = _refresh(r.text)
-    assert secs == 20
+    assert secs == 5, "T38:每 5 秒(Benny 2026-12-07「可以改成5秒嗎」)"
+    assert "每 5 秒自動更新" in r.text, "畫面上寫的秒數與 refresh 一致"
     assert url == f"/inbox/dock/t/{tid}/feed?since={now}&seen={newest}", url
     assert "#" not in url, "🔴 帶 # 的 refresh 不會重新載入(Chromium 實測)"
     assert 'id="latest"' in r.text, "第一次載入靠 #latest 停在最底"
@@ -224,7 +225,7 @@ def test_feed_with_newer_message_than_seen_jumps_to_bottom_now(app_client, db_se
     now = _now(http)
     r = _feed(http, tid, since=now, seen=old if seen == "OLD" else seen)
     secs, url = _refresh(r.text)
-    assert secs == 0, "有新訊息:不等 20 秒"
+    assert secs == 0, "有新訊息:不等 5 秒"
     assert url == f"/inbox/dock/t/{tid}/feed?since={now}&seen={newest}#latest", \
         "跳到最底(網址的 seen 換成新的,所以是一次完整載入,#latest 生效)"
     assert "garbage" not in url
