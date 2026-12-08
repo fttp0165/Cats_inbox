@@ -12,6 +12,7 @@
    而那種錯只會在登入當下才發現(契約 §4.1 已記載同型的坑)。
 """
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
@@ -25,6 +26,46 @@ from app import __version__
 from app import clock as clock_module
 from app.config import get_settings
 from app.oidc import LoginFailed, OidcClient, OidcError, log_event
+
+
+def _mark_email_runs_interrupted(now) -> int:
+    """把上一個行程沒寄完的公告 Email 紀錄標成 `interrupted`(T35c)。回傳筆數;副作用:UPDATE + commit。"""
+    from app.announce_email import mark_interrupted
+    from app.db import session_scope
+
+    with session_scope() as s:
+        return mark_interrupted(s, now=now)
+
+
+def on_startup_email_check(*, now=None) -> None:
+    """啟動時做的兩件事(T35c;《公告寄 Email 計畫書》§3.4 ④、§3.8)。
+
+    1. 把 `sending` 的寄送紀錄標成 `interrupted` —— 單一 worker(Dockerfile 寫死 `--workers 1`,T35e 複驗 F8),
+       啟動當下不可能有本行程自己的寄送在跑,所以還是 `sending` 的就是上次寄到一半。🔴 不補寄。
+    2. log 一次寄信設定的狀態(只有原因代碼,不含任何值)。
+    副作用: UPDATE `announcement_email_run`;寫 log
+    🔴 DB 連不上**不擋啟動**:只記 `email_interrupt_check_failed`(健康檢查本來就不碰 DB,
+       不能因為寄信的收尾而讓整個服務起不來)。
+    """
+    from datetime import datetime, timezone
+
+    from app.announce_email import mail_config
+
+    when = now or datetime.now(timezone.utc)
+    try:
+        n = _mark_email_runs_interrupted(when)
+        if n:
+            log_event("email_runs_interrupted", count=n)
+    except Exception as exc:   # noqa: BLE001 —— 任何失敗都只記錄,不擋啟動
+        log_event("email_interrupt_check_failed", error=type(exc).__name__)
+    s = get_settings()
+    try:
+        _cfg, why = mail_config(host=s.smtp_host, port=s.smtp_port, from_addr=s.smtp_from, helo=s.smtp_helo)
+    except Exception as exc:   # noqa: BLE001 —— T35e 複驗 F7:設定檢查本身出錯也不擋啟動
+        # 🔴 只記類別名:例外訊息可能帶著 `.env` 的值(relay 位址、寄件信箱)
+        log_event("email_config", status="disabled", reason="check_failed", error=type(exc).__name__)
+        return
+    log_event("email_config", status="ready" if why is None else "disabled", reason=why or "")
 
 
 def create_app(*, transport=None, clock=None) -> FastAPI:
@@ -44,10 +85,20 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
     """
     settings = get_settings()
     now = clock or clock_module.now
+    # T35c:只有 DB 會被初始化的組態(OIDC 齊備)才做啟動檢查;健康檢查專用的空殼不碰 DB
+    db_configured = bool(settings.oidc_issuer and settings.session_secret)
+
+    @asynccontextmanager
+    async def _lifespan(_app):
+        """啟動 / 關閉鉤子。⚠ 測試的 `TestClient(app)` 不用 `with` 時不會觸發;啟動檢查另有直接呼叫的測試。"""
+        if db_configured:
+            on_startup_email_check()
+        yield
 
     app = FastAPI(
         title="cats-inbox",
         version=__version__,
+        lifespan=_lifespan,
         # T23:自動產生的 API 文件端點**全部關閉**(SAS-14、SAZ-08、SIS-11、UXF-13)。
         #   🔴 Swagger UI 的 HTML 引用外部 CDN —— 違反契約 §4.10「禁外部 CDN」,又被本服務自己的
         #      CSP 擋成白頁:既違規又沒用;openapi.json 免登入就能讀,列出全部端點(含推送 API)。
@@ -90,7 +141,10 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         from app.routes_auth import build_auth_router
         from app.routes_business import build_business_router
         from app.routes_inbox import build_inbox_router
+        from app.routes_direct import build_direct_router
+        from app.routes_audit import build_audit_router
         from app.routes_push import build_push_router
+        from app.routes_settings import build_settings_router
         from app.session import SessionStore
 
         # 🔴 建立 engine,但**不** create_all —— schema 的唯一權威是
@@ -106,10 +160,16 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             settings=settings, oidc=oidc, store=store, clock=now
         ))
         router.include_router(build_inbox_router(settings=settings))
-        router.include_router(build_announcements_router())
+        # T16a / T16c:人對人站內信 —— 完整頁 `/t/…` 與浮動窗 `/dock/…`(同一組處理函式)
+        router.include_router(build_direct_router(settings=settings))
+        router.include_router(build_announcements_router(settings=settings))
         router.include_router(build_publish_page_router(settings=settings))
         router.include_router(build_business_router())
         router.include_router(build_admin_router(settings=settings))
+        # T16f:管理員訊息查詢(憲法 v1.12 A.3 唯一例外)
+        router.include_router(build_audit_router(settings=settings))
+        # T35b:「設定」頁(公告 Email 收 / 不收)。reader 即可
+        router.include_router(build_settings_router(settings=settings))
         # T14a:推送 API(S2S)。🔴 它**只認服務憑證**,不讀 session cookie;
         #    沒有任何啟用中的來源時等於全拒(deny-by-default)。
         router.include_router(build_push_router(settings=settings))
@@ -118,6 +178,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         app.state.oidc = oidc
         app.state.session_store = store
         app.state.clock = now
+        # T34:共用版面的更新說明要組「知道了」的表單路徑與回原頁的 `next`(context processor 拿不到 settings)
+        app.state.base_path = settings.base_path
 
     app.include_router(router)
 
@@ -168,15 +230,27 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
            ⚠ 日後要加腳本,必須同時在此加 `script-src 'nonce-...'`
            並在那個 `<script>` 上帶 nonce;不加的話腳本會被靜默擋掉。
 
-        ⚠ `frame-ancestors 'none'` 表示**不可被嵌入 iframe**。現行設計是
-           入口頁「連結」到本服務而非嵌入(T12 只加鈴鐺);若日後改為嵌入,
-           這裡必須改成允許入口來源,否則 iframe 會是一片空白**而零錯誤訊息**。
+        ⚠ `frame-ancestors 'none'` 表示**不可被嵌入 iframe**。
+        🔴 T16c 起**唯一的例外是浮動訊息窗** `{base}/dock/`(含結尾斜線)底下:`'self'`,
+           讓同一個 hostname 底下的各 App 嵌得進來(M6 計畫書 §3.4 ①)。後台、公告發布、
+           角色管理、完整頁一律維持 `'none'`。判斷只寫在 `silent_login.is_dock_path` 一處;
+           守門 `tests/test_dock.py` 列舉全部 HTML 路由。
+           ⚠ `'self'` 擋得住別的網站,擋不住同站:同 origin 上任一 App 被 XSS,本來就能以本人身分
+             操作收件匣 —— 窗不增加也不減少這個風險(計畫書 §7「同源共居」)。
         """
         import secrets
+
+        from app.silent_login import is_dock_path
 
         nonce = secrets.token_urlsafe(16)
         request.state.csp_nonce = nonce
         response = await call_next(request)
+        ancestors = "'self'" if is_dock_path(request.url.path, settings.base_path) else "'none'"
+        # T37:`frame-src` 原本沒寫,落回 `default-src 'none'` —— 本服務的頁面不能嵌 iframe。
+        # 🔴 唯一的例外是完整對話頁(它把對話區嵌成同源 iframe,計畫書 §3.4 ⑦):由該路由在
+        #    `request.state.csp_frame_src` 標記,不是看路徑猜 —— 只有真的輸出 iframe 的那一次回應才開。
+        #    其他頁**明寫** 'none'(不靠落回),讀 CSP 的人不必知道落回規則。
+        frame_src = getattr(request.state, "csp_frame_src", "'none'")
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             f"style-src 'self' 'nonce-{nonce}'; "
@@ -184,7 +258,8 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
             "font-src 'self'; "
             "connect-src 'self'; "
             "form-action 'self'; "
-            "frame-ancestors 'none'; "
+            f"frame-src {frame_src}; "
+            f"frame-ancestors {ancestors}; "
             "base-uri 'none'"
         )
         # 這兩個不屬於 CSP,但缺了同樣沒有症狀
@@ -244,10 +319,27 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         "validation_failed": ("送出的內容不完整", "有欄位沒有填或格式不對。請回到原本的頁面重新填寫。"),
         "bad_request": ("送出的內容不正確", "請回到原本的頁面修正後再送出。"),
         "idp_unavailable": ("登入服務暫時連不上", "請過一分鐘再重新登入;持續發生請通知平台管理員。"),
+        # ── T16a:人對人站內信 ──
+        # 🔴 recipient_not_available 的文案**不得**說是哪一種情況(自己 / 停用 / 名冊沒有):
+        #    說了,寄信表單就成了「查某人離職了沒」的工具(`tests/test_direct.py` 釘住)。
+        "recipient_not_available": ("沒辦法寄給這個人", "對方目前無法接收站內信。請回到原本的頁面確認收件人。"),
+        "rate_limited": ("寄送太頻繁", "每人每小時最多開 10 個新對話、寄 60 則訊息。請過一段時間再寄。"),
+        "invalid_characters": ("內容含不允許的字元", "內容裡有看不見的控制字元(常見於從別處複製貼上的文字)。請重新輸入後再送出。"),
+        # ── T16f:管理員訊息查詢。🔴 一律寫明「沒有執行查詢、沒有留下紀錄」—— 管理員要知道這次不算數 ──
+        "reason_required": ("請填寫查詢事由", "事由必填,至少 10 字(例:依哪一張調查單、為了什麼查)。這次沒有執行查詢,也沒有留下紀錄。"),
+        "reason_too_long": ("事由太長", "事由最多 200 字。這次沒有執行查詢,也沒有留下紀錄。"),
+        "criteria_required": ("請至少填一個條件", "寄件人、收件人、關鍵字至少填一項;不提供「某段期間全部列出」。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_required": ("請填寫期間", "起、迄兩個日期都要填。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_invalid": ("期間不正確", "日期格式應為 YYYY-MM-DD,且迄日不能早於起日。這次沒有執行查詢,也沒有留下紀錄。"),
+        "period_too_long": ("期間太長", "期間最長 93 天(含頭含尾)。請分段查詢。這次沒有執行查詢,也沒有留下紀錄。"),
+        # T16d:查詢額度。代碼同為 `rate_limited`,文案不能沿用寄信的那一句
+        "query_rate_limited": ("查詢太頻繁", "每位管理員每小時最多查 30 次。這次沒有執行查詢,也沒有留下紀錄;請過一段時間再查。"),
+        "unknown_person": ("查無此帳號", "平台名冊沒有這個帳號。已離開名冊的人請改填他的識別碼(sub)。這次沒有執行查詢,也沒有留下紀錄。"),
     }
     # 錯誤代碼沒有專屬文案時,依狀態碼退回的通用文案(T19)。
     _STATUS_FALLBACK = {400: "bad_request", 401: "not_authenticated", 404: "not_found",
-                        405: "method_not_allowed", 422: "validation_failed", 503: "idp_unavailable"}
+                        405: "method_not_allowed", 422: "validation_failed", 429: "rate_limited",
+                        503: "idp_unavailable"}
 
     def _wants_html(request) -> bool:
         """這個請求是瀏覽器在看頁面嗎(而不是程式在呼叫 API)。"""
@@ -264,8 +356,12 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         if key not in _ERROR_TEXT:
             key = _STATUS_FALLBACK.get(status, key)
         title, text = _ERROR_TEXT.get(key, ("發生錯誤", "請稍後再試,或回收件匣。"))
+        # T16c:窗內的錯誤用窗的版面 —— `error.html` 會在窗內算出整套導覽列(登出、後台),而窗內不得有那些入口
+        from app.silent_login import is_dock_path
+
+        name = "dock/error.html" if is_dock_path(request.url.path, settings.base_path) else "error.html"
         return _error_templates.TemplateResponse(
-            request=request, name="error.html", status_code=status,
+            request=request, name=name, status_code=status,
             context={"base_path": settings.base_path, "code": code, "status": status,
                      "title": title, "text": text, "kind": key,
                      "login_url": f"{settings.base_path}/oidc/login"},
@@ -308,13 +404,29 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         #    `/inbox/api/v1/…` —— 所以服務呼叫方永遠走下面的 JSON 分支並拿到標頭。
         #    ⚠ 只留任一邊都不會有測試以外的症狀:少了上半,真人看到裸 JSON;
         #      少了下半,來源系統的 SDK 拿不到 `WWW-Authenticate` 而無從判斷該重取 token。
+        # T16c:窗(`/inbox/dock/`)沒有 session —— GET 且不在安靜期 → 靜默登入一次;
+        #   其他(POST、安靜期內)→ 窗內「請先登入」(徽章:留白)。🔴 不看 Accept:窗只會被瀏覽器載入,
+        #   而這一步決定的是「要不要把帳密表單帶進 iframe」—— 答案永遠是不要(`prompt=none`)。
+        from app import silent_login
+
+        if exc.status_code == 401 and silent_login.is_dock_path(request.url.path, settings.base_path):
+            if request.method == "GET" and not silent_login.is_quiet(request):
+                return silent_login.start(request, base_path=settings.base_path)
+            if request.url.path == f"{silent_login.dock_prefix(settings.base_path)}badge":
+                return _error_templates.TemplateResponse(
+                    request=request, name="dock/badge.html", status_code=401,
+                    context={"base_path": settings.base_path, "count": 0},
+                    headers={"Cache-Control": "no-store"})
+            return _error_page(request, 401, exc.code)
         # T19:登入流程本身的失敗一律「登入沒有完成」+ 重新登入(畫面只顯示代碼)。
         if isinstance(exc, LoginFailed) and _wants_html(request):
             return _error_page(request, exc.status_code, exc.code, text_key="login_failed")
         # T19:400 與 503 也給頁面(T20 的防呆、IdP 連不上);沒有專屬文案的 400 退回通用文案。
         # T26:502 = 平台名冊取不到(對瀏覽器同樣給頁面,寫明「沒有寫入任何資料」)。
-        if exc.status_code in (400, 401, 403, 404, 502, 503) and _wants_html(request):
-            return _error_page(request, exc.status_code, exc.code)
+        # T16a:429 = 人對人寄送額度用完(對瀏覽器同樣給頁面)。
+        # T16d:例外可帶 `text_key` 指定文案(訊息查詢的 429 與寄信的 429 代碼相同、文案不同)。
+        if exc.status_code in (400, 401, 403, 404, 429, 502, 503) and _wants_html(request):
+            return _error_page(request, exc.status_code, exc.code, text_key=getattr(exc, "text_key", None))
         return JSONResponse(
             {"error": exc.code}, status_code=exc.status_code, headers=exc.headers
         )

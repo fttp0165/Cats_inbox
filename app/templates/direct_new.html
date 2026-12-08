@@ -1,0 +1,18 @@
+{# 寫信:找人 → 寫第一則(T16b;M6 計畫書 v1.1 §3.3)。需 `send_message` 能力。
+   T16c:本體抽到 `partials/find_people.html`,窗(`dock/new.html`)用同一份 —— 兩份手寫遲早一邊少了告知或 CSRF。
+   規則(POST 查詢、不列整份名冊、照常跳脫、A.3 ③ 告知不得拿掉)寫在那個檔頭。 #}
+{% extends "layout/base.html" %}
+{% block title %}寫信{% endblock %}
+{% block main_class %}page-form{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">寫信</h1>
+      <p class="page-sub">以帳號或姓名找人,展開「寫信」後送出第一則。</p>
+    </div>
+  </header>
+
+  {% include "partials/find_people.html" %}
+
+{% endblock %}

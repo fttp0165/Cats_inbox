@@ -17,11 +17,15 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
+from app import __version__
+
 from app.authz import (
+    CAP_AUDIT_MESSAGES,
     CAP_MANAGE_ROLES,
     CAP_MANAGE_SOURCES,
     CAP_PUBLISH_ANNOUNCEMENT,
     CAP_READ_OWN,
+    CAP_SEND_MESSAGE,
     has_capability,
 )
 
@@ -57,6 +61,38 @@ def taipei(value: datetime | str | None) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
+
+
+def chat_time(value: datetime | str | None, *, now: datetime | None = None) -> str:
+    """對話列表用的短時間(T36):今天 `HH:MM`、今年 `MM-DD`、更早 `YYYY-MM-DD`(台北時間)。
+
+    參數: value — 同 `taipei`;now — 「現在」(測試注入;預設取系統時間,UTC)
+    回傳: str;None 或空字串回 `—`;看不懂的字串原樣回傳(同 `taipei` 的理由)
+    副作用: 無
+    ⚠ 「今天」以**台北的日期**判斷,不是 UTC:UTC 16:00 以後在台北已是隔天,
+      用 UTC 判會讓午夜到早上八點的訊息顯示成「昨天」的日期。
+    ⚠ 24 小時制,與全站一致(不做 LINE 的「下午 1:55」)。
+    """
+    if value is None or value == "":
+        return "—"
+    if isinstance(value, str):
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    elif isinstance(value, datetime):
+        dt = value
+    else:
+        return str(value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    local = dt.astimezone(TAIPEI)
+    today = (now or datetime.now(timezone.utc)).astimezone(TAIPEI).date()
+    if local.date() == today:
+        return local.strftime("%H:%M")
+    if local.year == today.year:
+        return local.strftime("%m-%d")
+    return local.strftime("%Y-%m-%d")
 
 
 def identity_label(session) -> dict | None:
@@ -113,8 +149,20 @@ def _identity_context(request) -> dict:
     return {"identity": identity_label(getattr(request.state, "session", None))}
 
 
+def _whats_new_context(request) -> dict:
+    """Jinja context processor:這一頁要不要跳更新說明(T34)。
+
+    回傳: {"whats_new": None 或 app/whats_new.py::for_request 的結果}
+    副作用: 無
+    🔴 與 `_identity_context` 同一個理由用 context processor:每一頁自動拿到,不靠 router 記得傳。
+    """
+    from app.whats_new import for_request
+
+    return {"whats_new": for_request(request)}
+
+
 def make_templates() -> Jinja2Templates:
-    """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器)。
+    """建立**唯一一種**模板環境(目錄 `app/templates/`,登記 `taipei` 過濾器與全域 `app_version`)。
 
     回傳: Jinja2Templates
     副作用: 無
@@ -122,9 +170,15 @@ def make_templates() -> Jinja2Templates:
     """
     templates = Jinja2Templates(
         directory=str(Path(__file__).parent / "templates"),
-        context_processors=[_identity_context],
+        context_processors=[_identity_context, _whats_new_context],
     )
     templates.env.filters["taipei"] = taipei
+    templates.env.filters["chat_time"] = chat_time   # T36:對話列表的短時間
+    # T29:頁尾標示版本。🔴 唯一來源是 `app.__version__`(第八條4 的常數,release-image 驗它 = tag = compose);
+    #    模板寫死的話下一次換版頁面就會說謊而沒有測試會紅(`tests/test_ui_version.py` 第 3 支)。
+    #    放 env.globals 而不是 context processor:它不隨請求變,且錯誤頁、已登出頁也拿得到。
+    #    ⚠ 未登入的頁也會顯示 —— `/inbox/health` 本來就公開回傳 version,不是新的揭露。
+    templates.env.globals["app_version"] = __version__
     return templates
 
 
@@ -142,6 +196,8 @@ def nav_context(roles, *, active: str) -> dict:
     return {
         "can_read": has_capability(roles, CAP_READ_OWN),
         "can_publish": has_capability(roles, CAP_PUBLISH_ANNOUNCEMENT),
+        # T16b:「寫信」入口(找人 → 寫第一則)。只有 `send_message` 才顯示 —— `reader` 點了會 403
+        "can_send": has_capability(roles, CAP_SEND_MESSAGE),
         "can_admin": has_capability(roles, CAP_MANAGE_ROLES),
         # 🔴 D07(2026-11-27 整併):推送來源登記頁(T14a)的入口旗標。
         #    那一頁是另一條分支加的,當時還沒有這個函式 —— 整併後它的入口
@@ -149,5 +205,7 @@ def nav_context(roles, *, active: str) -> dict:
         #    ⚠ 目前 `admin` 同時具備 manage_roles 與 manage_sources,兩個旗標恆等;
         #      分開算是為了哪天兩個能力拆給不同角色時,入口不會跟錯旗標。
         "can_manage_sources": has_capability(roles, CAP_MANAGE_SOURCES),
+        # T16f:「訊息查詢」入口(角色後台右上)。只有 `audit_messages`(= admin)才顯示
+        "can_audit_messages": has_capability(roles, CAP_AUDIT_MESSAGES),
         "nav_active": active,
     }

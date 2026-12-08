@@ -1,0 +1,68 @@
+{# 設定頁(T35b):公告也寄到我的 Email —— 收 / 不收(《公告寄 Email 計畫書》v1.2 §3.5、§3.7)。
+   🔴 只顯示**本人**的信箱(`email` 由 app/routes_settings.py 以本人 sub 取出),照常跳脫。
+   🔴 `data-state="on|off"` 是測試抓的錨點(tests/test_announce_email_t35b.py),改版面時保留。
+   🔴 範圍文字取自 `scope_label`(app/announce_email.py::EMAIL_ORG_ROOTS),不寫死部門代碼。 #}
+{% extends "layout/base.html" %}
+{% block title %}設定{% endblock %}
+{% block main_class %}page-form{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">設定</h1>
+      <p class="page-sub">只影響你自己。</p>
+    </div>
+  </header>
+
+  <section class="card mb-3">
+    <div class="card-body">
+      <h2 class="h5 card-title">公告也寄到我的 Email</h2>
+      <p class="mb-2">
+        目前:
+        {% if receive %}
+          <strong data-state="on">收</strong>(發布人勾選「也寄 Email」的公告,會另外寄一份到你的信箱)
+        {% else %}
+          <strong data-state="off">不收</strong>(公告仍在站內收件匣看得到)
+        {% endif %}
+      </p>
+
+      <p class="mb-2">
+        {% if email %}
+          平台名冊上你的信箱:<code>{{ email }}</code>
+        {% else %}
+          名冊上沒有你已驗證的信箱,收不到公告 Email。信箱與驗證狀態由統一入口(平台帳號)管理。
+        {% endif %}
+      </p>
+
+      {# T35d:本人部門在不在寄送範圍。`data-scope="in|out|unknown"` 是測試抓的錨點 #}
+      <p class="mb-2" data-scope="{{ scope_state }}">
+        {% if scope_state == "in" %}
+          你的部門在寄送範圍內({{ scope_label }})。
+        {% elif scope_state == "out" %}
+          你的部門不在寄送範圍({{ scope_label }}),只會收到站內公告。
+        {% else %}
+          名冊上還沒有你的資料;管理員同步名冊之後,才知道你的部門在不在寄送範圍。
+        {% endif %}
+      </p>
+
+      <ul class="small text-body-secondary mb-3">
+        <li>公告 Email 只寄給 {{ scope_label }} 部門的同仁;其他部門的公告照常在站內收件匣。</li>
+        <li>只有發布人勾選「也寄 Email」的公告才會寄;私訊與系統通知不寄 Email。</li>
+        <li>信箱資料來自平台名冊{% if synced_at %}(最後同步 {{ synced_at|taipei }}){% endif %};
+            在平台上改了信箱,要等管理員下一次同步才會生效。</li>
+      </ul>
+
+      <form method="post" action="{{ action }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if receive %}
+          <input type="hidden" name="want" value="off">
+          <button type="submit" class="btn btn-outline-secondary">改成不收</button>
+        {% else %}
+          <input type="hidden" name="want" value="on">
+          <button type="submit" class="btn btn-primary">改成收</button>
+        {% endif %}
+      </form>
+    </div>
+  </section>
+
+{% endblock %}

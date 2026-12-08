@@ -14,7 +14,8 @@
    ② **全有或全無**:名冊形狀不對就整份不收(`DirectoryMalformed`)—— 半份名冊會讓沒讀到的人
       被當成「平台沒有」而標成消失(手冊 §5)。
    ③ **不刪列**:停用的標 `enabled=False`、名冊裡消失的標 `present=False`(歷史訊息要對得回是誰)。
-   ④ **名冊內容不進 log**:log 只記操作者 `sub` 與數字;姓名、帳號、部門一律不記(本專案紅線)。
+   ④ **名冊內容不進 log**:log 只記操作者 `sub` 與數字;姓名、帳號、部門、**信箱**一律不記(本專案紅線)。
+   ⑤ T35b:**只存已驗證的信箱**(`email_verified is True`,契約 §4.2b 第 2 條);信箱不是鍵、不當查詢條件(第 9 條)。
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import DIRECTORY_NAME_MAX, DirectoryPerson, DirectorySyncRun
+from app.models import DIRECTORY_NAME_MAX, EMAIL_MAX, DirectoryPerson, DirectorySyncRun
 
 # 預覽頁每一類最多列幾個人(全公司名冊可能上千人;數字一律是全量,名單只是抽樣給人眼看)
 PREVIEW_LIST_MAX = 50
@@ -47,11 +48,17 @@ class Person:
     org_paths: tuple[str, ...]
     enabled: bool
     shared: bool
+    # T35b:已驗證的信箱;沒有就 None。預設值讓 T26 時代的呼叫端不必改
+    email: str | None = None
 
     def fields(self) -> tuple:
-        """比對「資料有沒有變」用的欄位組(不含 sub 與時間)。"""
+        """比對「資料有沒有變」用的欄位組(不含 sub 與時間)。
+
+        🔴 含 `email`(T35b):信箱變了、驗證被撤銷都要算「資料變更」—— 否則寫入時不會覆寫,
+           已撤銷驗證的信箱會一直留在本地、繼續收到公告。
+        """
         return (self.username, self.name_zh, self.name, self.org_label,
-                tuple(self.org_paths), self.enabled, self.shared)
+                tuple(self.org_paths), self.enabled, self.shared, self.email)
 
 
 @dataclass(frozen=True)
@@ -83,6 +90,63 @@ def _text(value, *, limit: int = DIRECTORY_NAME_MAX) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()[:limit]
     return None
+
+
+# T35e 複驗 F3:會讓位址被郵件程式改寫、或讓 smtplib 以 ASCII 送 RCPT 時丟例外的字元。
+#   RFC 5322 的 specials(不含 `@` 與 `.`)+ 反斜線。帶引號的 local-part 合法但本服務不收:
+#   平台信箱不會長那樣,收了反而要處理引號規則。
+_ADDRESS_SPECIALS = frozenset('<>()[],;:"\\')
+
+
+def mailable_address(addr) -> bool:
+    """這個位址能不能放進 SMTP 信封(形狀檢查;**不管**是否已驗證)。
+
+    參數: addr — 信箱字串(已去頭尾空白)
+    回傳: 全部成立才 True:長度 3–`EMAIL_MAX`、恰好一個 `@`、`@` 兩側非空、**純 ASCII**、
+          沒有 specials(`<>()[],;:"` 與反斜線)、沒有空白與控制字元
+    副作用: 無
+
+    🔴 為什麼要純 ASCII(T35e 複驗 F3):smtplib 以 ASCII 編 `RCPT TO`,非 ASCII 位址在那一行丟
+       `UnicodeEncodeError` —— 例外落在整批的 `sendmail()` 上,**同一批 50 人全部失敗**;而收件人依 sub 排序,
+       每一則公告都是同一批人收不到。國際化信箱(SMTPUTF8)要 relay 支援,本服務不假設它有。
+    ⚠ 同步時(`_verified_email`)與選收件人時(`announce_email.select_recipients`)用**同一個**函式:
+      兩份檢查會漂移,而寬的那一份會把壞位址放進信封。
+    ⚠ 這不是完整的 RFC 5322 驗證;要擋的是「會讓 SMTP 指令或信頭變形」與「明顯不是信箱」的值。
+    """
+    if not isinstance(addr, str) or not 3 <= len(addr) <= EMAIL_MAX or addr.count("@") != 1:
+        return False
+    local, _, domain = addr.partition("@")
+    if not local or not domain or not addr.isascii():
+        return False
+    for ch in addr:
+        # 空白、CR/LF、NUL 等控制字元,與 specials:任何一個都會讓信頭或 SMTP 指令變形
+        if ch.isspace() or not ch.isprintable() or ch in _ADDRESS_SPECIALS:
+            return False
+    return True
+
+
+def _verified_email(u: dict) -> str | None:
+    """名冊一列 → 可以存的信箱;不能存就 None。
+
+    參數: u — 名冊 `users[]` 的一筆(已確認是 dict)
+    回傳: 去頭尾空白後的信箱(大小寫原樣),或 None
+    副作用: 無
+
+    🔴 只認 `email_verified is True`(契約 §4.2b 第 2 條):未驗證的信箱不保證屬於那個人,
+       寄錯了沒有任何一層會報錯。`is True` 而不是 truthy —— 字串 `"true"`、`1` 都不算(拿不準就從嚴)。
+    🔴 `email_verified` 缺欄(portal 還沒部署 0.2.25)→ None,**不是**形狀錯誤:
+       它是選填欄位,擋整份名冊會讓同步整個停擺,而 None 已經是安全的那一邊(不寄)。
+    形狀檢查見 `mailable_address()`(T35e 複驗 F3 起改為純 ASCII、拒收 specials;
+    原本的「不可見格式字元 Cf」已被純 ASCII 涵蓋)。
+    ⚠ 不正規化大小寫:寄信端不需要,改了反而和 Keycloak 上的對不起來。
+    """
+    if u.get("email_verified") is not True:
+        return None
+    raw = u.get("email")
+    if not isinstance(raw, str):
+        return None
+    addr = raw.strip()
+    return addr if mailable_address(addr) else None
 
 
 def _parse_time(value) -> datetime | None:
@@ -163,6 +227,7 @@ def parse_directory(payload) -> Snapshot:
             #    停用的人不能被先派角色、共用帳號不能拿 admin/announcer;放寬的錯比收緊的錯難發現。
             enabled=u.get("enabled") is True,
             shared=u.get("shared") is not False,
+            email=_verified_email(u),
         )
     return Snapshot(generated_at=_parse_time(payload.get("generated_at")), people=tuple(people.values()))
 
@@ -173,18 +238,20 @@ def _existing(db: Session) -> dict[str, DirectoryPerson]:
 
 
 def _row_fields(p: DirectoryPerson) -> tuple:
-    return (p.username, p.name_zh, p.name, p.org_label, tuple(p.org_paths or ()), p.enabled, p.shared)
+    """資料庫一列 → 與 `Person.fields()` 同順序的欄位組(兩者必須逐項對應,否則每次同步都算「變更」)。"""
+    return (p.username, p.name_zh, p.name, p.org_label, tuple(p.org_paths or ()), p.enabled, p.shared, p.email)
 
 
 def diff(db: Session, snapshot: Snapshot) -> tuple[dict[str, int], list[Person], list[Person], list[DirectoryPerson]]:
     """算出這份名冊相對於現況的差異。
 
     回傳: (counts, added, changed, gone)
-          counts 的鍵 = total / added / changed / gone / disabled / shared
+          counts 的鍵 = total / added / changed / gone / disabled / shared / email
             - added   = 本地名冊沒有的人
             - changed = 已有、但資料不同(含「上次消失、這次回來」)
             - gone    = 上次在、這次名冊裡沒有(**只標記,不刪**)
             - disabled / shared = 這份名冊裡**現在**是停用 / 共用帳號的人數(狀態,不是差異)
+            - email = 這份名冊裡會存下(已驗證)信箱的人數(T35b;只給數字,預覽頁不列信箱)
     副作用: 只讀資料庫
     """
     existing = _existing(db)
@@ -204,6 +271,7 @@ def diff(db: Session, snapshot: Snapshot) -> tuple[dict[str, int], list[Person],
         "gone": len(gone),
         "disabled": sum(1 for p in snapshot.people if not p.enabled),
         "shared": sum(1 for p in snapshot.people if p.shared),
+        "email": sum(1 for p in snapshot.people if p.email),
     }
     return counts, added, changed, gone
 
@@ -250,6 +318,8 @@ def apply_snapshot(db: Session, snapshot: Snapshot, *, actor_sub: str, now: date
         row.org_paths = list(person.org_paths)
         row.enabled = person.enabled
         row.shared = person.shared
+        # T35b:未驗證 / 沒有 → 覆寫成 NULL(不是「保留上次的」:驗證被撤銷就不能再寄)
+        row.email = person.email
         row.present = True
         row.synced_at = now
     for row in gone:

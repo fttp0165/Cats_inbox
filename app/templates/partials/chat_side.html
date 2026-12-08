@@ -1,0 +1,24 @@
+{# T36 對話頁的左欄(只有完整頁;窗不用 —— 360px 的小框沒有兩欄的寬度)。
+   需要:threads、query、list_href、new_action、csrf_token、can_send、current_id(對話頁才有)
+         + `partials/thread_list.html` 要的那幾個。
+   🔴 搜尋以 POST 送到列表頁(`list_href`):查詢字串可能是人名,不進 URL / access log / Referer。
+   🔴 搜尋只比對對方的帳號 / 姓名,不搜內文(憲法 A.1 不做全文檢索;`app/routes_direct.py::_match`)。
+   🔴 回填的查詢字串照常跳脫,不得加 `|safe`。
+   ⚠ 「寫信」只給有 `send_message` 的人:reader 點了會 403,顯示比不顯示更糟。 #}
+{% import "layout/icons.html" as icons %}
+<aside class="chat-side" aria-label="對話列表">
+  <div class="chat-side-head">
+    <h2 class="chat-side-title">對話</h2>
+    {% if can_send %}
+      <a class="btn btn-brand btn-sm" href="{{ new_action }}">{{ icons.icon("edit", 15) }}寫信</a>
+    {% endif %}
+  </div>
+  <form class="chat-search" method="post" action="{{ list_href }}" role="search">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="visually-hidden" for="chat-q">搜尋對方帳號或姓名</label>
+    <input class="form-control form-control-sm" id="chat-q" name="q" type="search" maxlength="64"
+           value="{{ query or '' }}" placeholder="搜尋對方帳號或姓名" autocomplete="off">
+    <button class="btn btn-sm btn-outline-secondary" type="submit">搜尋</button>
+  </form>
+  {% include "partials/thread_list.html" %}
+</aside>

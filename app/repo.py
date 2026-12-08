@@ -118,6 +118,7 @@ def ensure_user_on_login(
     display_name: str | None,
     bootstrap_admin_subs: str,
     auto_grant_reader: bool,
+    auto_grant_sender: bool = False,
 ) -> AppUser:
     """首登建號 / 每次登入的身分維護。
 
@@ -126,6 +127,8 @@ def ensure_user_on_login(
       display_name         — 同一個 token 的 `name` claim(可為 None)
       bootstrap_admin_subs — 逗號分隔的 sub 清單(env)
       auto_grant_reader    — DEC-16 的全域開關;False 即回到全 deny(條件 C4)
+      auto_grant_sender    — T16b「預設全員可寄」的全域開關(契約 §6 ③);預設 False,
+                             只有登入路徑依設定傳 True —— 其他呼叫端不會意外替人開通寄信
     回傳: AppUser
     副作用: 可能 INSERT `app_user`、INSERT `user_role`、UPDATE 快取與登入時間
 
@@ -154,6 +157,18 @@ def ensure_user_on_login(
     # ── 自動授 reader(僅此一個角色;其餘一律 deny-by-default)──
     if auto_grant_reader:
         grant_role(session, sub, ROLE_READER, granted_by="auto")
+
+    # ── T16b:自動授 sender(條件在 `app/direct.py::qualifies_for_auto_sender`,與名冊寫入共用)──
+    # 🔴 `grant_role` 有列就不動 → 後台停用過的 sender **不會**被這裡補回(五條件 (2))。
+    if auto_grant_sender:
+        from app.direct import grant_auto_sender_if_qualified
+
+        grant_auto_sender_if_qualified(session, sub)
+    # 🔴 T17 複驗 #1:名冊說他是共用帳號,就不得有啟用中的 `sender`(**不看**上面那個開關)。
+    #    換版會登出所有人 → 0.1.8 時代逐人授給共用帳號的 `sender` 在他下一次登入時就停掉。
+    from app.direct import revoke_sender_from_shared
+
+    revoke_sender_from_shared(session, sub=sub)
 
     # ── bootstrap 管理員清單 ──
     wanted = {s.strip() for s in bootstrap_admin_subs.split(",") if s.strip()}
@@ -215,10 +230,11 @@ def list_messages(
     return list(session.scalars(stmt))
 
 
-def count_unread(session: Session, *, recipient_sub: str) -> int:
+def count_unread(session: Session, *, recipient_sub: str, exclude_category: str | None = None) -> int:
     """數某人的未讀訊息。
 
-    參數: recipient_sub — **必填**,來自 token 的 `sub`
+    參數: recipient_sub — **必填**,來自 token 的 `sub`;
+          exclude_category — T16c 對話列表的「通知 N 則未讀」傳 `direct`(私訊未讀已列在各串上,不重算)
     回傳: int
     副作用: 無(只讀)
 
@@ -232,7 +248,20 @@ def count_unread(session: Session, *, recipient_sub: str) -> int:
         .select_from(Message)
         .where(Message.recipient_sub == recipient_sub, Message.is_read.is_(False))
     )
+    if exclude_category:
+        stmt = stmt.where(Message.category != exclude_category)
     return int(session.scalar(stmt) or 0)
+
+
+def count_unread_announcements(session: Session, *, user_sub: str) -> int:
+    """數某人**目前有效且還沒讀**的公告(T16c 徽章與「通知 N 則未讀」)。
+
+    回傳: int
+    副作用: 無(只讀)
+    🔴 公告算進未讀數(M6 計畫書 §3.4 ④):不算的話,發出去的公告在每個 App 的窗上都零信號。
+    ⚠ 沿用 `list_active_announcements` 的「有效」判定,不另寫一套 —— 兩套遲早漂移。
+    """
+    return sum(1 for _a, read in list_active_announcements(session, user_sub=user_sub) if not read)
 
 
 def mark_message_read(session: Session, *, message_id, recipient_sub: str) -> Message | None:

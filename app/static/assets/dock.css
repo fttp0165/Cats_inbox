@@ -1,0 +1,106 @@
+/* 浮動訊息窗:給**嵌入端主頁面**用的樣式(T16c;M6 計畫書 v1.3 §3.4 ⑧、§3.5)。
+ *
+ * 由 inbox 供應(`/inbox/assets/dock.css`),各 App 在需要登入的頁面以 <link> 引用;
+ * CSP `style-src 'self'` 即允許(同一個 hostname)。各 App 不得改這個檔,也不得改嵌入片段。
+ *
+ * 🔴 **每一個選擇器都以 `.inbox-dock` 開頭**(守門:tests/test_dock.py)。
+ *    這個檔被載進別人的頁面:一條 `summary { … }` 就會改到主頁面所有的 <details>,
+ *    而那個 App 的人不會想到是 inbox 的 CSS 動了他的頁面。
+ * 🔴 零外部資源(不 @import、不 url()):契約 §4.10 禁外部 CDN,而且這裡沒有需要它的東西。
+ * ⚠ 收合時面板 iframe 不顯示;Chromium 在 <details> 收合時不載入 loading="lazy" 的 iframe
+ *   (T16c 實測)。Firefox / Safari 未實測 —— 見 dev-log〈遺留〉。
+ */
+
+.inbox-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483000;
+  font: 500 14px/1.2 system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  color: #1b2430;
+}
+
+.inbox-dock > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  width: max-content;
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: #1f5fbf;
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 2px 4px rgba(16, 24, 40, .10), 0 8px 24px rgba(16, 24, 40, .16);
+  user-select: none;
+}
+
+.inbox-dock > summary::-webkit-details-marker {
+  display: none;
+}
+
+.inbox-dock > summary:focus-visible {
+  outline: 3px solid #f2b705;
+  outline-offset: 2px;
+}
+
+/* 徽章:只是看的。點它等於點膠囊(pointer-events:none),鍵盤也不會停在它上面(嵌入片段 tabindex=-1) */
+.inbox-dock-badge {
+  width: 36px;
+  height: 18px;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+  vertical-align: middle;
+}
+
+.inbox-dock-panel {
+  display: none;
+  width: 360px;
+  height: 520px;
+  max-height: calc(100vh - 96px);
+  margin-bottom: 10px;
+  border: 1px solid #e3e8ee;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 2px 4px rgba(16, 24, 40, .08), 0 16px 40px rgba(16, 24, 40, .18);
+}
+
+.inbox-dock[open] {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+}
+
+.inbox-dock[open] .inbox-dock-panel {
+  display: block;
+}
+
+/* 手機寬:展開時面板佔滿底部 */
+@media (max-width: 599px) {
+  .inbox-dock[open] {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    align-items: stretch;
+  }
+
+  .inbox-dock[open] > summary {
+    margin: 0 12px 12px auto;
+  }
+
+  .inbox-dock[open] .inbox-dock-panel {
+    width: 100%;
+    height: 70vh;
+    max-height: none;
+    margin: 0;
+    border-radius: 14px 14px 0 0;
+  }
+}
+
+@media print {
+  .inbox-dock {
+    display: none;
+  }
+}

@@ -139,6 +139,18 @@ CATEGORY_SYSTEM = "system"   # 系統通知(階段一)
 CATEGORY_DIRECT = "direct"   # 人對人站內信(階段二)
 CATEGORIES = (CATEGORY_SYSTEM, CATEGORY_DIRECT)
 
+# T16a:`message` 的形狀約束(model 與 migration `0005` 共用同一段 SQL,避免兩邊寫得不一樣)。
+#   direct ⇒ 有寄件人、有對話串、沒有來源系統、沒有 action_url;system ⇒ 沒有對話串。
+MESSAGE_SHAPE_SQL = (
+    "(category = 'direct' AND sender_sub IS NOT NULL AND thread_id IS NOT NULL "
+    "AND source_app IS NULL AND action_url IS NULL) "
+    "OR (category = 'system' AND thread_id IS NULL)"
+)
+
+THREAD_KIND_DIRECT = "direct"   # 目前只有 1 對 1(計畫書 §1:不做群組)
+# `pair_key` = 兩個 sub(各 ≤ 64)排序後以 `:` 連接
+PAIR_KEY_MAX = 64 + 1 + 64
+
 AUDIENCE_ALL = "all"
 # 🔴 上游 §4.2 的 `audience` 寫「`all` / 群組」,但**群組定向我方做不到**:
 #    它需要 `groups` claim,而我方 client **刻意沒有申請 groups**
@@ -165,12 +177,19 @@ class Message(Base):
         CheckConstraint(
             "category IN ('system', 'direct')", name="ck_message_category"
         ),
+        # T16a:人對人訊息的形狀由資料庫再擋一次(計畫書 §3.1;五條件 3「人對人不接受 action_url」)。
+        # 🔴 寫入路徑已經驗過(`app/direct.py`);這一條是給**日後任何漏檢的寫入路徑**的 ——
+        #    推送 API 若哪天被改成接受 `category=direct`,它會在這裡撞牆而不是悄悄寫進去。
+        CheckConstraint(MESSAGE_SHAPE_SQL, name="ck_message_direct_shape"),
         # 未讀鈴鐺:A.1 明訂 **30 秒輪詢**,這個查詢由每一個開著入口首頁的人
         # 每 30 秒跑一次。沒有索引時是全表掃描,而**資料少的時候完全看不出來**;
         # 症狀要等訊息累積起來才出現,而且是「整個入口變慢」不是「inbox 變慢」。
         Index("ix_message_recipient_unread", "recipient_sub", "is_read"),
         # 收件匣列表的排序鍵
         Index("ix_message_recipient_created", "recipient_sub", "created_at"),
+        # T16a:對話內容(舊 → 新、最後 50 則)與速率計數(近一小時寄了幾則)
+        Index("ix_message_thread_created", "thread_id", "created_at"),
+        Index("ix_message_sender_created", "sender_sub", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -193,14 +212,64 @@ class Message(Base):
     # 🔴 一律由 service client 身分推導,**不得取自 request body**(本專案紅線)
     #    ——能自稱來源就能冒充任何系統發通知。
     source_app: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # 階段二(人對人)的對話串;階段一一律 NULL
-    thread_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    # 階段二(人對人)的對話串;`system` 一律 NULL、`direct` 一律有值(`ck_message_direct_shape`)。
+    # T16a 起有外鍵到 `thread.id`;**不設 ondelete** —— 對話串不刪,刪了也不該連帶刪訊息
+    # (管理員訊息查詢 T16f 與稽核都要能找回原文)。
+    thread_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("thread.id", name="fk_message_thread"), nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 後端產生,不信前端時間(上游 §4.1)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
+
+
+class Thread(Base):
+    """一串人對人對話(T16a;計畫書 §3.1)。目前只有 1 對 1。
+
+    🔴 `pair_key` 唯一 = **同兩人永遠同一串**。並發的兩個「開對話」不會開出兩串
+       (第二個撞唯一鍵),而兩串的症狀是「兩人各寫一半、互相看不到對方那一半」。
+    ⚠ `created_by_sub` + `created_at` 供「每人新對話 10 則/小時」計數(五條件 3);
+      對方回覆不改變它 —— 開串的人才是「開了新對話」的那個人。
+    """
+
+    __tablename__ = "thread"
+    __table_args__ = (
+        CheckConstraint("kind IN ('direct')", name="ck_thread_kind"),
+        UniqueConstraint("pair_key", name="uq_thread_pair_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default=THREAD_KIND_DIRECT)
+    pair_key: Mapped[str] = mapped_column(String(PAIR_KEY_MAX), nullable=False)
+    created_by_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class ThreadParticipant(Base):
+    """對話串的參與者(T16a)。讀取權限與「對自己隱藏」都以這一列判定。
+
+    🔴 `sub` **不設外鍵**到 `app_user`:收件人多半沒登入過本服務(同 `message.recipient_sub`)。
+    ⚠ `hidden_at` 只影響本人的列表;對方寄來新訊息時清空(計畫書 §3.1)。
+    """
+
+    __tablename__ = "thread_participant"
+    __table_args__ = (
+        # 「我參與的對話」:對話列表的查詢條件
+        Index("ix_thread_participant_sub", "sub"),
+    )
+
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("thread.id", name="fk_thread_participant_thread", ondelete="CASCADE"),
+        primary_key=True)
+    sub: Mapped[str] = mapped_column(String(64), primary_key=True)
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Announcement(Base):
@@ -261,6 +330,43 @@ class AnnouncementRead(Base):
     )
 
     announcement: Mapped[Announcement] = relationship(back_populates="reads")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T16f:管理員訊息查詢的稽核表(憲法 v1.12 A.3 唯一例外,條件 ①)
+#
+# 🔴 **只能新增。** 程式碼裡沒有任何 UPDATE / DELETE 這張表的路徑
+#    (`tests/test_message_audit.py::test_no_code_path_updates_or_deletes_the_audit_table`
+#    以 AST 掃 `app/`);PostgreSQL 上另有觸發器擋 UPDATE / DELETE / TRUNCATE(`0005`)。
+#    ⚠ SQLite(單元測試)沒有那個觸發器 —— 資料庫那一層只在 `tests/test_schema.py` 的真 PG 上驗。
+# 🔴 沒有保留期、沒有清除工具(計畫書 §3.7)。
+# ═══════════════════════════════════════════════════════════════════════
+AUDIT_REASON_MAX = 200
+
+
+class MessageQueryAudit(Base):
+    """一次訊息查詢:誰、何時、為什麼、查什麼、看到哪幾則。
+
+    `criteria`:表單原樣 + 換算後的 `sub`(JSON 物件)。
+    `message_ids`:**畫面上出現的每一則**的 id,依畫面順序(JSON 陣列)。
+    🔴 這兩欄與 `reason` 都是**個資等級**的內容(條件可能是人名、事由可能寫案情):
+       只存在這張表與稽核檢視頁,**不進 log**(A.3 例外條件 ②)。
+    """
+
+    __tablename__ = "message_query_audit"
+    __table_args__ = (
+        Index("ix_message_query_audit_queried", "queried_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    queried_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    reason: Mapped[str] = mapped_column(String(AUDIT_REASON_MAX), nullable=False)
+    criteria: Mapped[dict] = mapped_column(JSON, nullable=False)
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_ids: Mapped[list] = mapped_column(JSON, nullable=False)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -355,10 +461,15 @@ class PushReceipt(Base):
 # 🔴 契約 v4.0 §4.2:人員資料在平台內**可存、可顯示於需登入的頁面**;仍然不可以 ——
 #    ① 拿它當鍵或授權依據(身分只認 `sub`;授權只看 `user_role`,源碼測試釘住);
 #    ② 進應用程式 log(log 只記 sub 與數字)。
-# ⚠ 資料最少化:portal 名冊另有 `email`、`employee_no`,本服務用不到,**不存**。
+# ⚠ 資料最少化:~~portal 名冊另有 `email`、`employee_no`,本服務用不到,**不存**。~~
+#   T35b(2026-12-04,公告寄 Email):**`email` 改為存**,但只存 `email_verified=true` 的(契約 §4.2b 第 2 條);
+#   不建索引、不設唯一、不當查詢條件(§4.2b 第 9 條;`tests/test_announce_email_t35b.py` 源碼守門)。
+#   `employee_no` 仍用不到,仍不存。
 # ═══════════════════════════════════════════════════════════════════════
 
 DIRECTORY_NAME_MAX = 128
+# RFC 5321 的路徑長度上限;`app/directory.py::_verified_email` 以同一個值為界
+EMAIL_MAX = 254
 
 
 class DirectoryPerson(Base):
@@ -386,6 +497,9 @@ class DirectoryPerson(Base):
     shared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 最近一次名冊裡有沒有這個人
     present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # T35b:**已驗證**的信箱(公告寄 Email 用);未驗證、沒有、portal 舊版沒給驗證欄 → NULL。
+    # 🔴 不建索引、不設唯一:email 不是身分鍵,也不是查詢條件(只在寄信時逐列讀出)
+    email: Mapped[str | None] = mapped_column(String(EMAIL_MAX), nullable=True)
     synced_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
@@ -408,3 +522,66 @@ class DirectorySyncRun(Base):
     disabled: Mapped[int] = mapped_column(Integer, nullable=False)
     changed: Mapped[int] = mapped_column(Integer, nullable=False)
     gone: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T35b:公告寄 Email(《公告寄 Email 計畫書》v1.2 §3.4、§3.5;migration `0006`)
+# ═══════════════════════════════════════════════════════════════════════
+
+# 與 `alembic/versions/0006_announcement_email.py::_STATUS_CHECK` 同一組值
+EMAIL_RUN_SENDING = "sending"
+EMAIL_RUN_DONE = "done"
+EMAIL_RUN_INTERRUPTED = "interrupted"
+EMAIL_RUN_STATUSES = (EMAIL_RUN_SENDING, EMAIL_RUN_DONE, EMAIL_RUN_INTERRUPTED)
+
+
+class EmailOptout(Base):
+    """「公告不要寄到我的 Email」:有一列 = 不收(預設收,計畫書 §8 ③)。
+
+    🔴 只存 `sub` 與時間:不存信箱(信箱在名冊上,會變;意願跟著人走,不跟著信箱走)。
+    🔴 不設外鍵:名冊重建、或那個人消失後又回來,意願都要還在。
+    寫入路徑只有設定頁(`app/routes_settings.py`),且 `sub` 一律取自 token。
+    """
+
+    __tablename__ = "email_optout"
+
+    sub: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+class AnnouncementEmailRun(Base):
+    """一則公告的寄信紀錄:誰按的、寄了幾封、狀態。**不存收件人清單、不存信箱**。
+
+    🔴 `announcement_id` UNIQUE:一則公告最多寄一次(計畫書 §3.4,不提供重寄)。
+    🔴 (actor_sub, submit_key) UNIQUE:同一個人同一次送出只寄一次(T35e 複驗 F1:連點兩下原本會建出兩則公告)。
+    🔴 外鍵不 CASCADE:寄過信的公告刪不掉是對的(本服務目前沒有刪公告的路徑)。
+    T35b 只建表;寫入在 T35c。
+    """
+
+    __tablename__ = "announcement_email_run"
+    __table_args__ = (
+        UniqueConstraint("announcement_id", name="uq_announcement_email_run_announcement"),
+        UniqueConstraint("actor_sub", "submit_key", name="uq_announcement_email_run_actor_submit_key"),
+        CheckConstraint(
+            "status IN ('sending', 'done', 'interrupted')", name="ck_announcement_email_run_status"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    announcement_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("announcement.id"), nullable=False
+    )
+    actor_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipients: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 送出代碼:表單的一次性 UUID,或 API 的 `Idempotency-Key`(1–128 個可見 ASCII)
+    submit_key: Mapped[str] = mapped_column(String(128), nullable=False)

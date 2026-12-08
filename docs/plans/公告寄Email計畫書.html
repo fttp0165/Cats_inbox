@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cats-inbox 公告寄 Email 計畫書(O5)</title>
+<style>
+:root { color-scheme: light; }
+body { background:#ffffff; color:#1f2328; margin:0 auto; padding:2rem 1.2rem 4rem;
+       max-width:60rem; line-height:1.65;
+       font-family:-apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",
+                   "PingFang TC",sans-serif; }
+h1 { font-size:1.7rem; border-bottom:2px solid #d0d7de; padding-bottom:.4rem; }
+h2 { font-size:1.35rem; border-bottom:1px solid #d8dee4; padding-bottom:.3rem; margin-top:2.2rem; }
+h3 { font-size:1.12rem; margin-top:1.8rem; }
+h4 { font-size:1rem; margin-top:1.4rem; }
+p, li { overflow-wrap:break-word; }
+a { color:#0b57d0; }
+code { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:4px;
+       padding:.08em .35em; font-size:.92em;
+       font-family:ui-monospace,SFMono-Regular,Consolas,"Noto Sans Mono CJK TC",monospace; }
+pre { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:6px;
+      padding: .8rem 1rem; overflow-x:auto; line-height:1.5; }
+pre code { background:none; border:none; padding:0; }
+blockquote { margin:1rem 0; padding:.5rem 1rem; border-left:4px solid #c9d1d9;
+             background:#f8f9fb; color:#4b535d; }
+blockquote p { margin:.35rem 0; }
+.tablewrap { overflow-x:auto; margin:1rem 0; }
+table { border-collapse:collapse; font-size:.95em; min-width:50%; }
+th, td { border:1px solid #d0d7de; padding:.4rem .65rem; text-align:left; vertical-align:top; }
+th { background:#f6f8fa; }
+tr:nth-child(even) td { background:#fbfcfd; }
+hr { border:none; border-top:1px solid #d0d7de; margin:2rem 0; }
+figure.svg { margin:1.2rem 0; text-align:center; }
+figure.svg svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<h1>cats-inbox 公告寄 Email 計畫書(O5)</h1>
+<p><strong>建立日期:</strong> 2026-12-04 09:20<br><strong>最後更新:</strong> 2026-12-04 11:06<br><strong>版本:</strong> v1.5<br><strong>對應任務:</strong> <strong>T35a–T35e</strong>(任務表 O5)<br><strong>需求來源:</strong> Benny 2026-12-04「公告發布現在會通知全部有EMAIL的人嗎」→(答:不會)→「可以加上選擇發送email 功能」<br><strong>性質:</strong> ✅ <strong>已核可(2026-12-04 Benny「照建議」)</strong>:§8 ① A 案、② 信裡放全文 + 站內連結、③ 預設收、可退訂;「直接採用的預設」全數採用。修憲 v1.14 同批。<br><strong>核可後追加(v1.2):</strong> Benny 2026-12-04「寄信只寄CB 與HY」→ 收件人多一個條件:部門在 <code>/org/CB</code> 或 <code>/org/HY</code> 底下(§3.2 第 4 條)。</p>
+<hr>
+<h2>0. 一頁摘要</h2>
+<ul><li><strong>做什麼:</strong> 發公告頁多一個勾選框「同時寄 Email」,<strong>預設不勾</strong>。勾了之後公告照常<strong>對全體</strong>出現在站內,另外在背景把「標題 + 內文 + 站內連結」寄給名冊上 <strong>CB、HY 兩個營運處</strong>裡<strong>有已驗證信箱、沒有退訂</strong>的同事。AR、WB、XZ 與沒有部門的人只收站內公告。</li><li><strong>不做什麼:</strong> 人對人訊息、系統通知(推送 API)不寄信;不做排程寄、不寄 HTML 信、不做重寄。</li><li><strong>沒有 email 的人:</strong> 照舊只收站內信(PLM 那 50 位測試工程師就是這種情況,見 §1)。</li><li><strong>要 portal 配合一件事:</strong> 名冊多帶一欄 <code>email_verified</code>(§2、T35a)。portal 沒改之前,本功能<strong>可寄人數 = 0</strong>(fail-closed),不會寄到未驗證的信箱。</li><li><strong>估時:</strong> cats-inbox 約 10.5 h + portal 約 1.5 h。</li><li><strong>資料影響:</strong> 🟡 加一欄 + 兩張新表(migration <code>0006</code>),不改既有列。</li><li><strong>預定版本:</strong> <code>v0.3.0</code>(新功能 + migration),在 <code>v0.2.0</code> 換版完成之後。</li></ul>
+<hr>
+<h2>1. 現況(查證過的事實)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>事實</th><th>出處</th></tr></thead><tbody><tr><td>1</td><td>公告目前<strong>不寄任何信</strong>;本服務不存 email、OIDC 不申請 <code>email</code> scope</td><td><code>app/models.py</code>(<code>directory_person</code> 註解「不存 email」)、<code>app/oidc.py</code>(只要 <code>openid</code>)</td></tr><tr><td>2</td><td>portal 名冊 <code>GET /v1/s2s/directory</code> 自 2026-12-02 起<strong>帶 <code>email</code></strong>,但<strong>不帶 <code>email_verified</code></strong>(當時「沒有人要,不順手加」)</td><td>portal dev-log <code>2026-12-02_ORG-SYNC-EMAIL_名冊帶email.md</code>;<code>portal-admin/app/s2s.py</code> <code>DIRECTORY_USER_FIELDS</code></td></tr><tr><td>3</td><td>契約 §4.2b 在 v4.0 之後<strong>仍有效</strong>的條款:第 2 條只寄 <code>email_verified=true</code> 的信箱、第 5 條 email 不作授權、第 9 條 email 不當查詢鍵也不建唯一索引、log 不記信箱、🔴 <strong>第 8 條必須可退訂、第 10 條空窗期要寫進文件</strong></td><td>portal 契約 §4.2b 開頭「v4.0 起」那一段</td></tr><tr><td>4</td><td>公司 Exchange 的兩個地雷:① From 帶顯示名稱的信會被<strong>靜默丟棄</strong>(relay 照樣回 <code>250</code>);② HELO 名稱要用固定 FQDN,不能用容器 hostname</td><td>portal <code>idp/bootstrap/realm-sporton.sh</code> 註解;<code>portal-admin/app/s2s.py</code> 地雷①②</td></tr><tr><td>5</td><td>portal-admin 已有代寄端點 <code>POST /v1/s2s/notify</code>(email 即時向 Keycloak 取、不離開 portal),但寫死<strong>只給 <code>survey</code></strong>、要求 realm 角色 <code>survey-admin</code>、<strong>每次 ≤ 50 人</strong>,註解寫「通知不是群發行銷;要更大另議」</td><td><code>portal-admin/app/main.py</code> <code>s2s_notify</code></td></tr><tr><td>6</td><td>50 位 PLM 測試工程師的帳號<strong>沒有 email</strong>;對他們來說 Email 是零,站內信是唯一管道</td><td>portal《站內信通知中心設計規劃》N2</td></tr><tr><td>7</td><td>公告的 <code>audience</code> 目前只有 <code>all</code>(全體)</td><td><code>app/models.py</code> <code>AUDIENCES</code></td></tr><tr><td>8</td><td>公告標題的驗證<strong>保留換行字元</strong>(<code>require_text</code> 只擋 C0 控制字元,<code>\n</code> <code>\r</code> 放行)</td><td><code>app/validation.py</code></td></tr></tbody></table></div>
+<hr>
+<h2>2. 兩條路(排序過,建議放第一)</h2>
+<div class="tablewrap"><table><thead><tr><th></th><th><strong>A 案(建議):cats-inbox 自己寄</strong></th><th>B 案:請 portal-admin 代寄</th></tr></thead><tbody><tr><td>做法</td><td>名冊同步時存「已驗證的 email」;寄信走公司 relay(Keycloak、portal-admin 用的同一台)</td><td>cats-inbox 不碰 email,把收件人 <code>sub</code> 分批丟給 <code>/v1/s2s/notify</code></td></tr><tr><td>portal 要改的</td><td>名冊加 <code>email_verified</code> 一欄(約 1.5 h)</td><td>azp 白名單 + 呼叫端角色 + scope + 50 人上限,而且要<strong>推翻</strong>「通知不是群發」那句設計前提(約 4 h + 決策)</td></tr><tr><td>寄全公司要多久</td><td>Bcc 50 人一封;1,000 人 = 20 封,一條 SMTP 連線</td><td>一人一封 + 每人查一次 Keycloak;1,000 人 = 20 次呼叫、1,000 封</td></tr><tr><td>信箱新舊</td><td>上一次「從平台同步」那一刻(<strong>有空窗期</strong>,§3.7)</td><td>即時</td></tr><tr><td>cats-inbox 存不存 email</td><td>存(nullable、無索引、無唯一約束)</td><td>不存</td></tr><tr><td>背景寄要不要使用者 token</td><td>不要</td><td>要(§11.10 代辦帶發布人的 token),寄到一半 token 會過期,要另做續期</td></tr></tbody></table></div>
+<p><strong>建議 A 的理由:</strong> 公告就是群發,而 B 那個端點的設計前提是「不是群發」;A 對 portal 只要一欄,且 portal 已裁示名冊帶 email 是為了讓呼叫端聯絡人(ORG-SYNC-EMAIL)。A 的代價是空窗期,用 §3.7 的發布頁提示緩解。</p>
+<hr>
+<h2>3. 設計(A 案)</h2>
+<h3>3.1 發布頁</h3>
+<ol><li>勾選框「同時寄 Email(CB、HY)」,<strong>預設不勾</strong>;旁邊寫「將寄給 CB、HY 營運處 N 人(名冊 YYYY-MM-DD HH:MM 同步);其他人只收站內公告」。</li><li>只有 <code>announcer</code> 看得到(公告本來就只有 <code>announcer</code> 能發)。</li><li><strong>開始時間在未來的公告不能勾</strong>:本服務沒有排程器。送出時勾了 → 400「排程公告不能同時寄 Email」。&lt;br&gt;(v1.4 依 T35d 寫實:「未來」= 比現在晚 <strong>60 秒以上</strong>,給表單填寫與兩邊時鐘差的寬限。)</li><li>SMTP 沒設定時,勾選框停用並寫「Email 未設定」;API 照樣勾 → 400(誠實標示紅線:不假裝寄了)。</li><li>送出後導到「寄送狀態」頁 <code>/inbox/announcements/{id}/email</code>(<code>announcer</code> 才看得到):寄送中 / 已寄 N 人、失敗 K 人、略過 M 人;手動重新整理(零 JS 原則,不輪詢)。</li><li>(v1.5,T35e 複驗 F5)<strong>失效時間已過的公告不能勾</strong>:站內永遠看不到,信卻會寄出 → 400。</li><li>(v1.5,T35e 複驗 D1,採建議值)<strong>每位發布人每 24 小時最多 3 則寄信公告</strong>(以寄送紀錄計數,中斷的也算;計數前取這個人的鎖)→ 超過 400。&lt;br&gt;不勾寄信的公告不受限。不加二次確認頁:勾選框旁已寫人數與「收不回來」,零 JS 下確認頁要多一次往返。&lt;br&gt;理由:發布人的 session 被盜 = 用系統正式位址群發;這個上限是被盜時的損害上限。</li><li>(v1.5,T35e 複驗 F1)<strong>重送不寄第二次</strong>:表單每次算繪帶一個一次性送出代碼(hidden UUID);API 勾寄信時<strong>必帶</strong> <code>Idempotency-Key</code>(1–128 個可見 ASCII,與推送 API 同一條規則)。&lt;br&gt;同一個人、同一個代碼第二次送 → <strong>整筆回滾、公告也不建</strong>;表單導到第一次那則的狀態頁,API 回 409 <code>{"error": "duplicate_submit", "id": 第一則}</code>。&lt;br&gt;⚠ 代碼擋的是「同一張表單送兩次」;按上一頁後瀏覽器重新取得的表單是新代碼(見 §6 第 4 點)。&lt;br&gt;不勾寄信的公告不看代碼(行為與 <code>0.2.0</code> 相同)。</li></ol>
+<h3>3.2 收件人</h3>
+<p><strong>全部成立才寄:</strong></p>
+<ol><li>名冊上 <code>enabled = true</code> 且 <code>present = true</code>(停用、已從名冊消失的人不寄);</li><li>名冊同步時有 email <strong>且</strong> <code>email_verified = true</code>(否則該欄存 NULL,§3.6);</li><li>沒有退訂(§3.5);</li><li><strong>部門在 <code>/org/CB</code> 或 <code>/org/HY</code> 底下</strong>(v1.2,Benny 2026-12-04「寄信只寄CB 與HY」):</li><ul><li>比對名冊的 <code>org_paths</code>(原始部門路徑),<strong>以路徑分段比對</strong>:等於 <code>/org/CB</code>,或以 <code>/org/CB/</code> 開頭才算。<code>/org/CBX</code> 這種只是字首相同的不算(契約 §4.2a 管轄比對的同一個坑);</li><li>一個人掛多個部門時,<strong>任一</strong>部門符合就寄;</li><li>沒有部門的人不寄;AR、WB、XZ 不寄;</li><li>範圍寫成程式常數 <code>EMAIL_ORG_ROOTS = ("/org/CB", "/org/HY")</code>,<strong>不放 <code>.env</code></strong>:這是 Benny 的決定,要留在 git 裡查得到是誰、何時決定的;要改範圍就改常數、發版。</li><li>⚠ 部門也是名冊副本,有同一個空窗期(§3.7):調到 CB / HY 的人,要等下一次同步才會開始收。</li></ul></ol>
+<ol><li>(v1.5,T35e 複驗 F2)<strong>退得了訂</strong>:本服務的本地帳號停用、或 <code>reader</code> 被後台停用的人<strong>不寄</strong> —— 設定頁對他們回 403,寄了就是寄給一個無法退訂的人(§4.2b 第 8 條)。</li><li>(v1.5,T35e 複驗 F6)<strong>信箱沒被退訂</strong>:兩個 sub 掛同一個信箱、其中一個退訂 → 那個信箱整個不寄(退訂看人,去重看信箱;不補這條,退訂會經由另一個 sub 被繞過)。</li><li>(v1.5,T35e 複驗 F3)位址形狀在寄的時候再驗一次(與同步時同一個函式,§3.6 第 2 點)。</li></ol>
+<ul><li>沒登入過本服務的人也寄(名冊有他們,這正是名冊帶 email 的目的;他一登入就有 <code>reader</code>,退訂的路是通的)。</li><li>共用帳號不另設規則:有已驗證信箱就寄,沒有就略過。</li><li>發布人自己也在收件人裡(收到就知道信長什麼樣子)。</li></ul>
+<h3>3.3 信的內容</h3>
+<div class="tablewrap"><table><thead><tr><th>欄位</th><th>內容</th><th>為什麼</th></tr></thead><tbody><tr><td>From</td><td><code>.env</code> 的 <code>INBOX_SMTP_FROM</code>,<strong>裸位址、無顯示名稱</strong></td><td>地雷①:有顯示名稱會被 Exchange 靜默丟棄</td></tr><tr><td>To</td><td>同 From</td><td>收件人不互相看到</td></tr><tr><td>Bcc</td><td>本批 ≤ 50 人</td><td>一封信的收件人上限,也控制單封失敗的範圍</td></tr><tr><td>Subject</td><td><code>[站內信公告] </code> + 標題;<strong>換行一律換成空格</strong></td><td>標頭注入防線(§1 第 8 點:標題可含換行),不靠程式庫丟例外</td></tr><tr><td>內文</td><td>純文字:標題、內文、「在站內信查看:<code>https://catsapp.sporton.com.tw/inbox/…</code>」、退訂說明、「本信由系統寄出,請勿直接回覆」</td><td>本專案紅線:內容一律純文字;<strong>不寄 HTML</strong></td></tr></tbody></table></div>
+<p>⚠ 內文要不要放進信裡,見 §8 ②。</p>
+<h3>3.4 寄送機制(不加佇列)</h3>
+<ol><li>公告寫入資料庫並 commit 之後,用 FastAPI <code>BackgroundTasks</code> 在同一個容器背景寄。</li><li>每 50 人一封,共用一條 SMTP 連線;某一封失敗 → 記「失敗 50 人」、繼續下一封,<strong>不重試</strong>。</li><li>寄送紀錄表 <code>announcement_email_run</code>(<strong>只存數字,不存信箱、不存誰收到</strong>):&lt;br&gt;<code>announcement_id</code>(<strong>唯一</strong> → 一則公告最多寄一次~~,重送表單、重新整理都不會寄第二次~~)、<code>actor_sub</code>、<code>status</code>(<code>sending</code> / <code>done</code> / <code>interrupted</code>)、<code>recipients</code>、<code>sent</code>、<code>failed</code>、<code>skipped</code>、<code>started_at</code>、<code>finished_at</code>、&lt;br&gt;<code>submit_key</code>(v1.5;與 <code>actor_sub</code> 合起來<strong>唯一</strong> → 同一次送出只寄一次)。&lt;br&gt;🔴 v1.5 更正(T35e 複驗 F1):刪除線那半句<strong>不成立</strong> —— 唯一鍵只擋「同一則公告」,而連點兩下、上一頁再送、API 重試會建出<strong>兩則</strong>公告、每人收兩封。&lt;br&gt;重新整理不會重送是 303 的功勞,不是唯一鍵。修法見 §3.1 ⑧。</li><li>寄到一半容器重啟:啟動時把 <code>sending</code> 改成 <code>interrupted</code>;狀態頁顯示「寄送中斷:已寄 X 人」。&lt;br&gt;(v1.4 依 T35d 補:背景寄信本身丟例外 → 當下就標 <code>interrupted</code>,log 只記例外類別名;不必等下一次重啟。)<strong>不自動補寄</strong>:不存誰收到,補寄會讓已收到的人收兩封。&lt;br&gt;(v1.5,T35e 複驗 F8)寄完寫回時,狀態只從 <code>sending</code> 改成 <code>done</code>;已被標成 <code>interrupted</code> 就留著(已寄 / 失敗的數字照樣寫回)。&lt;br&gt;單一 worker 寫死在 Dockerfile(<code>--workers 1</code>):多 worker 時,後起的 worker 會在啟動時把別人正在寄的標成中斷。</li><li>(v1.5,T35e 複驗 F4)SMTP DATA 一律 CRLF(RFC 5321);<code>sendmail()</code> 收到 bytes 不會代為轉換。</li><li>一封已寄出的信<strong>收不回來</strong>;發布頁勾選框旁寫明。</li></ol>
+<h3>3.5 退訂(§4.2b 第 8 條,照舊有效)</h3>
+<ol><li>新表 <code>email_optout</code>(<code>sub</code> 主鍵、<code>created_at</code>)。</li><li>新頁「設定」(導覽列):一個開關「公告也寄到我的 Email:收 / 不收」。需登入、<code>reader</code> 即可(自我範圍資料,在 DI-2 核可的範圍內)。</li><li>退訂的人<strong>站內公告照常看得到</strong>,只是不寄信。</li><li>信件頁尾寫退訂方法,連到需登入的設定頁。<strong>不做免登入的一鍵退訂連結</strong>:不需登入的端點不得碰人員資料(契約 §4.2.2)。</li><li>預設收或預設不收,見 §8 ③。</li></ol>
+<h3>3.6 名冊同步存 email</h3>
+<ol><li><code>directory_person.email</code>:nullable、<strong>無索引、無唯一約束</strong>(§4.2b 第 9 條);程式裡沒有任何「用 email 查人」的路徑(源碼測試守門)。</li><li>同步時:<code>email_verified</code> 為 <code>true</code>(<strong><code>is True</code></strong>,字串 <code>"true"</code>、<code>1</code> 不算)→ 存 email;其他一律存 NULL。&lt;br&gt;形狀(v1.3 依 T35b 實作寫實):去頭尾空白後長度 3–254、<strong>恰好一個</strong> <code>@</code>、兩側非空、沒有空白 / 控制字元 / 零寬等格式字元;大小寫原樣不正規化。&lt;br&gt;(v1.5,T35e 複驗 F3)再加:<strong>純 ASCII</strong>、不含 <code>&lt;&gt;()[],;:"</code> 與反斜線 —— smtplib 以 ASCII 送 <code>RCPT TO</code>,一個非 ASCII 位址會讓<strong>同一批 50 人</strong>全部失敗,而且每次都是同一批。~~(去頭尾空白、長度 ≤ 254、要有 <code>@</code>)~~ —— 原寫法擋不住 <code>a@b@c</code> 與中間夾換行的值(信頭注入的形狀)。</li><li>🔴 <strong>名冊沒帶 <code>email_verified</code> 欄(portal 還沒改)→ 一律存 NULL</strong>(fail-closed)。所以 cats-inbox 可以先上線,portal 改好、下一次同步之後才開始有人可寄。</li><li>名冊形狀檢查不變:<code>email</code>、<code>email_verified</code> 是<strong>選填欄位</strong>,缺了不算形狀錯(既有「全有或全無」只管必填欄)。</li><li>清除:名冊同步就是清除路徑 —— 平台上移除信箱或改成未驗證,下一次同步覆寫成 NULL。不另寫清除工具(§4.2b 第 7 條 v4.0 起為建議)。</li></ol>
+<h3>3.7 空窗期(§4.2b 第 10 條:寫進文件)</h3>
+<blockquote><p>信箱是<strong>上一次管理員按「從平台同步」那一刻</strong>的副本。同事在平台改了信箱,要等下一次同步才更新;期間公告寄到<strong>舊信箱</strong>,而寄件端顯示成功。</p>
+<p>離職者在平台被停用之後,也要等下一次同步才會被標成停用;期間公告仍寄到他的舊信箱 —— <strong>若那個信箱已轉交他人,接手的人會收到</strong>。</p></blockquote>
+<p>緩解:</p>
+<ol><li>發布頁勾選框旁顯示名冊最後同步時間;<strong>超過 7 天</strong>顯示「名冊已 N 天沒同步,建議先請管理員同步再寄」。</li><li>這段原文寫進 <code>docs/架構說明.md</code> 新增的一節,並在本計畫書保留。</li></ol>
+<h3>3.8 設定(<code>.env</code>,不進 git)</h3>
+<div class="tablewrap"><table><thead><tr><th>變數</th><th>說明</th></tr></thead><tbody><tr><td><code>INBOX_SMTP_HOST</code></td><td>與 Keycloak、portal-admin 同一台 relay。🔴 <strong>位址不寫進 repo</strong>(公開 repo)</td></tr><tr><td><code>INBOX_SMTP_PORT</code></td><td>預設 <code>25</code></td></tr><tr><td><code>INBOX_SMTP_FROM</code></td><td>裸位址,無顯示名稱(地雷①)</td></tr><tr><td><code>INBOX_SMTP_HELO</code></td><td>固定 FQDN(地雷②);不能是 <code>catsapp.sporton.com.tw</code>(portal 契約 v1.13 的教訓:平台對外網域不得當任何容器的名字)</td></tr></tbody></table></div>
+<ul><li>內網 relay 不需帳密;若 MIS 之後要求帳密,另加兩個變數,只放 <code>.env</code>。</li><li><code>.env.example</code> 只列變數名。</li><li>上線驗證只有一種算數:<strong>實際寄一封給自己、在收件匣看到</strong>。relay 對被丟棄的信也回 <code>250</code>。</li></ul>
+<h3>3.9 紅線對照</h3>
+<div class="tablewrap"><table><thead><tr><th>紅線</th><th>落點</th></tr></thead><tbody><tr><td>log 不記人員資料、主旨、內容</td><td>log 只記公告 id、<code>actor_sub</code>、數字、SMTP 錯誤的類別名;新欄位名加進 <code>_ALLOWED_LOG_FIELDS</code> 守門</td></tr><tr><td>身分只認 <code>sub</code>、授權不看人員資料</td><td>email 不進 <code>app/authz.py</code>、<code>app/deps.py</code>(沿用名冊的源碼守門)</td></tr><tr><td>email 不當查詢鍵(§4.2b 第 9 條)</td><td>schema 測試:該欄無索引、無唯一約束;源碼測試:沒有以 email 為條件的查詢</td></tr><tr><td>內容純文字</td><td>信只有 <code>text/plain</code> 一個部分</td></tr><tr><td>測試只用假資料</td><td>假 SMTP(fixture 換掉 <code>smtplib.SMTP</code>),CI 不連 relay</td></tr></tbody></table></div>
+<hr>
+<h2>4. 對現有資料的影響</h2>
+<p>🟡 <strong>加欄位 + 加表</strong>(migration <code>0006</code>):</p>
+<div class="tablewrap"><table><thead><tr><th>變更</th><th>既有列</th></tr></thead><tbody><tr><td><code>directory_person.email</code>(nullable)</td><td>全部 NULL,下一次同步才填</td></tr><tr><td>新表 <code>email_optout</code></td><td>—</td></tr><tr><td>新表 <code>announcement_email_run</code></td><td>—</td></tr></tbody></table></div>
+<ul><li><strong>不 UPDATE、不刪任何既有列。</strong></li><li>downgrade:刪欄、刪兩張表;🔴 <strong>有退訂列或寄送紀錄時拒絕降級</strong>(同 <code>0005</code> 的做法)—— 降級會讓退訂的人重新開始收信。</li><li>上線前照發版 SOP §4.1 做備份與還原演練。</li></ul>
+<hr>
+<h2>5. 任務拆分</h2>
+<div class="tablewrap"><table><thead><tr><th>任務</th><th>內容</th><th>估時</th><th>依賴</th></tr></thead><tbody><tr><td><strong>T35a</strong></td><td>portal:名冊加 <code>email_verified</code>(portal PR、portal-admin 換版);同一個 PR 在契約 §4.2b 登記表補 cats-inbox 一列(v4.0 起是現況清冊,不是啟用前提)</td><td>1.5 h(portal 側)</td><td>—</td></tr><tr><td><strong>T35b</strong></td><td>migration <code>0006</code> + 名冊同步存已驗證 email + 退訂表 + 設定頁</td><td>3 h</td><td>—(portal 沒改時 fail-closed)</td></tr><tr><td><strong>T35c</strong></td><td>寄信模組:Bcc 50 一封、寄送紀錄、背景寄、啟動時標 <code>interrupted</code></td><td>3 h</td><td>T35b</td></tr><tr><td><strong>T35d</strong></td><td>發布頁勾選框 + 人數與同步時間 + 寄送狀態頁</td><td>2.5 h</td><td>T35c</td></tr><tr><td><strong>T35e</strong></td><td>安全複驗 + 文件(空窗期、發版 SOP 的新 <code>.env</code> 變數)+ 發 <code>v0.3.0</code></td><td>2 h</td><td>T35a–T35d</td></tr></tbody></table></div>
+<p>合計 cats-inbox <strong>10.5 h</strong>、portal <strong>1.5 h</strong>。每個任務照第三條先寫紅測試。</p>
+<hr>
+<h2>6. 驗收標準</h2>
+<ol><li>不勾 → 一封都不寄(假 SMTP 收到 0 封)。</li><li>勾 → 收件人 = <code>enabled</code> ∧ <code>present</code> ∧ 已驗證信箱 ∧ 沒退訂 ∧ 部門在 CB / HY 底下;停用、消失、未驗證、退訂、AR / WB / XZ、沒有部門、<code>/org/CBX</code> 字首陷阱<strong>各一條反向測試</strong>,確認不在 Bcc 裡;掛兩個部門其中一個是 HY 的人要在。</li><li>信:From 無顯示名稱;收件人只在 Bcc;只有 <code>text/plain</code>;主旨有前綴、沒有換行;有退訂說明。</li><li>同一則公告最多寄一次;(v1.5)同一次送出(連點兩下、瀏覽器重送同一張表單、API 帶同一把 <code>Idempotency-Key</code> 重試)→ 只有一則公告、每人一封。&lt;br&gt;⚠ 按「上一頁」後瀏覽器若向伺服器<strong>重新要一張表單</strong>,那是新的代碼、算新的一次送出 —— 不擋,由 §3.1 ⑦ 的額度限制損害。</li><li>排程公告勾選 → 400;SMTP 未設定 → 勾選框停用,API 勾選 → 400。</li><li>log 掃描:寄信路徑不出現信箱、標題、內文。</li><li>名冊沒帶 <code>email_verified</code> → 全部存 NULL,發布頁顯示可寄 0 人。</li><li>退訂後不在收件人裡;站內公告照常看得到。</li><li>全測試綠;正式站寄一封給自己、<strong>實際收到</strong>(relay 回 <code>250</code> 不算)。</li></ol>
+<hr>
+<h2>7. 回滾</h2>
+<ol><li><strong>程式:</strong> compose 換回 <code>0.2.0</code> 映像。<code>0.2.0</code> 不讀新欄位、新表,與 <code>0006</code> 相容 —— <strong>建議只換映像,不降 schema</strong>。</li><li><strong>資料:</strong> 真要降回 <code>0005</code>,有退訂或寄送紀錄時 downgrade 會拒絕;要先決定是否丟掉那些列。</li><li>已寄出的信收不回來。</li></ol>
+<hr>
+<h2>8. 待你決定(都有建議值;回「照建議」即全部採用)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>問題</th><th>建議</th><th>另一個選項</th></tr></thead><tbody><tr><td>①</td><td>走哪條路</td><td><strong>A 案</strong>:cats-inbox 自己寄;portal 名冊加 <code>email_verified</code> 一欄</td><td>B 案:portal-admin 代寄(要推翻「不是群發」的設計前提,portal 約 4 h)</td></tr><tr><td>②</td><td>信裡放不放內文</td><td><strong>放全文</strong> + 站內連結(收信就看得到,才有通知的效果)</td><td>只放標題 + 連結:內文不出站,要登入才看得到</td></tr><tr><td>③</td><td>預設收或預設不收</td><td><strong>預設收、可退訂</strong>:契約 v4.0 起 §4.2b 第 4 條「已明示訂閱、不得全體廣播」不再適用,第 8 條退訂照舊</td><td>預設不收、自己打開:多數人不會去開,功能等於沒有</td></tr></tbody></table></div>
+<p><strong>核可後追加(v1.2):</strong> Benny「寄信只寄CB 與HY」→ §3.2 第 4 條。</p>
+<p><strong>直接採用的預設(不同意請說):</strong> 只有公告寄,人對人與系統通知不寄;由發布人勾選、預設不勾;排程公告不能勾;Bcc 50 人一封;同一則最多寄一次;不重寄;<code>v0.3.0</code> 在 <code>v0.2.0</code> 換版之後。</p>
+<hr>
+<h2>9. 核可後要同批回寫的文件</h2>
+<ol><li><code>CLAUDE.md</code> 附錄 A.1「MVP 不做:… Email 併寄(N2 待決)」→ 改為「公告可選寄 Email(本計畫書)」,修憲升 v1.14(修憲保留給 Benny,核可即授權)。</li><li><code>docs/開發計畫書.md</code> N2 那一列:由「MVP 不做;待決」改為指向本計畫書。</li><li>portal《站內信通知中心設計規劃》N2:本計畫是 N2 的部分答案(公告可寄;沒有 email 的人照舊只有站內信)—— 隨 T35a 的 portal PR 通知,不需 portal 另外動作。</li></ol>
+<hr>
+<h2>版本歷史</h2>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.5</td><td>2026-12-04</td><td>Benny</td><td><strong>T35e 獨立安全複驗回寫</strong>(第二條5)。🔴 <strong>§3.4 ③「重送表單不會寄第二次」不成立</strong>(F1):唯一鍵只擋同一則公告,連點兩下會建兩則、每人兩封 —— 原句以刪除線保留,改由送出代碼(表單 hidden UUID / API 必帶 <code>Idempotency-Key</code>)擋,重送整筆回滾。同批:§3.1 ⑥ 失效時間已過不能勾(F5)、⑦ <strong>每人每 24 小時 3 則</strong>(D1,採建議值)、⑧ 送出代碼;§3.2 ⑤ 退不了訂的人不寄(F2)、⑥ 退訂者的信箱整個排除(F6)、⑦ 寄時再驗形狀(F3);§3.4 收尾只改 <code>sending</code>、單一 worker 寫死(F8)、CRLF(F4);§3.6 信箱限 ASCII(F3);§6 驗收 4 改寫。⏳ D2(收件網域白名單)待 Benny,未回覆前不加</td></tr><tr><td>v1.4</td><td>2026-12-04</td><td>Benny</td><td><strong>§3.1 ③、§3.4 ④ 依 T35d 實作寫實</strong>(第二條5):「未來」= 晚於現在 60 秒以上;背景寄信出例外當下標 <code>interrupted</code>。設計未變</td></tr><tr><td>v1.3</td><td>2026-12-04</td><td>Benny</td><td><strong>§3.6 第 2 點依 T35b 實作寫實</strong>(第二條5):信箱形狀檢查從「要有 <code>@</code>」改為恰好一個 <code>@</code>、無空白 / 控制 / 格式字元;<code>email_verified</code> 以 <code>is True</code> 判定。原句以刪除線保留。設計未變</td></tr><tr><td>v1.2</td><td>2026-12-04</td><td>Benny</td><td><strong>核可後追加收件範圍</strong>(Benny「寄信只寄CB 與HY」,需求變更依第一條4 先改本書):§3.2 第 4 條 —— 部門在 <code>/org/CB</code> 或 <code>/org/HY</code> 底下(路徑分段比對、任一部門符合、無部門不寄),範圍寫成程式常數不放 <code>.env</code>;站內公告照舊對全體。§0、§3.1、§6 第 2 條、§8 同步</td></tr><tr><td>v1.1</td><td>2026-12-04</td><td>Benny</td><td><strong>核可</strong>(Benny「照建議」):§8 ①②③ 皆採建議(A 案、放全文、預設收可退訂),直接採用的預設全數採用。同批:憲法 v1.14(A.1「MVP 不做 Email 併寄」改寫)、開發計畫書 v1.15(N2)、任務表 v1.73、進度表 v1.58</td></tr><tr><td>v1.0</td><td>2026-12-04</td><td>Benny</td><td>初版(待核可):Benny「可以加上選擇發送email 功能」。A/B 兩案排序(建議 A:cats-inbox 自己寄,portal 名冊加 <code>email_verified</code>);收件人四條件、Bcc 50、一則最多寄一次、退訂、空窗期緩解;migration <code>0006</code> 🟡;§8 三題待決</td></tr></tbody></table></div>
+</body>
+</html>

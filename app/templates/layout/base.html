@@ -44,11 +44,23 @@
         {% if can_read %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'inbox' }}" href="{{ base_path }}/">{{ icons.icon("inbox", 16) }}收件匣</a></li>
         {% endif %}
+        {# T16c:「對話」= 人對人的對話列表;reader 也看得到自己的對話(收得到信就要看得到串) #}
+        {% if can_read %}
+          <li><a class="app-nav-link{{ ' is-active' if nav_active == 'threads' }}" href="{{ base_path }}/t/">{{ icons.icon("mail", 16) }}對話</a></li>
+        {% endif %}
+        {# T16b:「寫信」= 找人 → 寫第一則;只有 `send_message` 才顯示(reader 點了會 403) #}
+        {% if can_send %}
+          <li><a class="app-nav-link{{ ' is-active' if nav_active == 'compose' }}" href="{{ base_path }}/t/new">{{ icons.icon("edit", 16) }}寫信</a></li>
+        {% endif %}
         {% if can_publish %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'publish' }}" href="{{ base_path }}/announcements/new">{{ icons.icon("bell", 16) }}發布公告</a></li>
         {% endif %}
         {% if can_admin %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'admin' }}" href="{{ base_path }}/admin/users">{{ icons.icon("shield", 16) }}角色後台</a></li>
+        {% endif %}
+        {# T35b:「設定」(公告 Email 收 / 不收)。reader 即可;手機寬只剩圖示(同下兩個) #}
+        {% if can_read %}
+          <li><a class="app-nav-link app-nav-link-icon-sm{{ ' is-active' if nav_active == 'settings' }}" href="{{ base_path }}/settings" title="設定">{{ icons.icon("user", 16) }}<span class="app-nav-label">設定</span></a></li>
         {% endif %}
         {# 手機寬這兩個只剩圖示(app.css 的 media query 藏掉文字),否則「登出」會被擠出導覽列外要橫向捲才看得到 #}
         <li><a class="app-nav-link app-nav-link-icon-sm" href="/" title="回統一入口">{{ icons.icon("home", 16) }}<span class="app-nav-label">回入口</span></a></li>
@@ -60,6 +72,31 @@
       </ul>
     </div>
   </nav>
+
+  {# T34:新版上線後的更新說明。`whats_new` 由 app/templating.py 的 context processor 給
+     (app/whats_new.py::for_request):只在登入後、且有這個人用得到的條目時才有值。
+     🔴 零 JS:`<dialog open>` 直接算繪成開著的;關閉一律經「知道了」的 POST(要設 cookie,
+        `<form method="dialog">` 不經伺服器、設不了,換頁又會跳)。
+     🔴 條目文字是純文字,照常跳脫;不得加 `|safe`(這裡的字會顯示給全公司)。 #}
+  {% if whats_new %}
+    <div class="whats-new-backdrop" aria-hidden="true"></div>
+    <dialog open class="whats-new" aria-labelledby="whats-new-title">
+      <h2 id="whats-new-title" class="whats-new-title">{{ icons.icon("info", 20) }}站內信更新了</h2>
+      {% for rel in whats_new.releases %}
+        <section class="whats-new-release">
+          <h3 class="whats-new-version">v{{ rel.version }} <span class="whats-new-date">{{ rel.date }}</span></h3>
+          <ul class="whats-new-list">
+            {% for text in rel.notes %}<li>{{ text }}</li>{% endfor %}
+          </ul>
+        </section>
+      {% endfor %}
+      <form method="post" action="{{ whats_new.action }}" class="whats-new-actions">
+        <input type="hidden" name="csrf_token" value="{{ whats_new.csrf_token }}">
+        <input type="hidden" name="next" value="{{ whats_new.next }}">
+        <button type="submit" class="btn btn-primary">知道了</button>
+      </form>
+    </dialog>
+  {% endif %}
 
   <main class="container app-main {% block main_class %}{% endblock %}">
     {% block content %}{% endblock %}
@@ -78,7 +115,8 @@
           <span class="app-identity" title="{{ sub }}">登入身分:<code class="app-sub">{{ sub }}</code></span>
         {% endif %}
       {% endblock %}
-      <span class="app-footer-brand">Sporton 統一入口 · 站內信</span>
+      {# T29:版號取自 app.__version__(app/templating.py 登記的全域變數),不得寫死 #}
+      <span class="app-footer-brand">Sporton 統一入口 · 站內信 · v{{ app_version }}</span>
     </div>
   </footer>
 

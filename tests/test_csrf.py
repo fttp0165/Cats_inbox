@@ -34,27 +34,41 @@ def _grant_all(db_session):
     🔴 為什麼要全部:列舉式守門會打每一個表單路由,而 403 可能來自
        **沒有權限**而不是**沒有 CSRF** —— 兩者的回應都是 403。
        身上有全部角色時,任何 403 就只能是 CSRF 的那一個。
+    🔴 T35b:也要**重新啟用**。`grant_role` 不會復活已停用的角色(刻意的,見其 docstring),
+       而列舉迴圈打 `/admin/users/roles` 時,假值 `role=reader, enabled=0, sub=自己`
+       會把自己的 reader 停掉 —— 排在它後面、需要 `read_own` 的路由(`/settings/email`)
+       於是拿到能力的 403,被誤判成「帶了 CSRF 仍 403」。
     """
     from app.authz import ALL_ROLES
-    from app.repo import grant_role
+    from app.repo import grant_role, set_role_enabled
 
     for role in ALL_ROLES:
         grant_role(db_session, SELF_SUB, role, granted_by="test")
+        set_role_enabled(db_session, SELF_SUB, role, enabled=True)
     db_session.commit()
 
 
-def _form_post_routes(app) -> list:
-    """列舉「接受表單的 POST 路由」。
+API_PREFIX = "/inbox/api/"
 
-    回傳: [(path, [Form 欄位名, ...]), ...]
-    副作用: 無
+# T16d:`/inbox/api/` 底下的 POST 不在 CSRF 列舉裡,**每一支都要在這張表上寫理由**。
+#   多一支不在表上 → `test_api_post_routes_are_exactly_the_listed_ones` 紅,逼人決定它要不要 CSRF。
+API_POST_ROUTES = {
+    "/inbox/api/v1/notifications":
+        "推送:S2S bearer token(client_credentials),不讀 cookie —— 沒有可被借用的瀏覽器身分",
+    "/inbox/api/v1/messages":
+        "JSON 本體:跨站送 application/json 必須預檢;text/plain 送來 FastAPI 不當 JSON 解析 → 422",
+    "/inbox/api/v1/announcements":
+        "JSON 本體:同上",
+    "/inbox/api/v1/messages/{message_id}/read":
+        "⚠ 殘餘風險(T16d 日誌設計 1):沒有本體、cookie 認證。跨站由 SameSite=Lax 擋;"
+        "同源其他 App 被 HTML 注入時可把某則標成已讀(需知道 UUIDv4 id)。畫面用的是有 CSRF 的 /read/message",
+    "/inbox/api/v1/announcements/{announcement_id}/read":
+        "⚠ 殘餘風險:同上;畫面用的是有 CSRF 的 /read/announcement",
+}
 
-    判準是**這個路由收不收表單**,不是「它會不會寫資料」:
-    🔴 `application/x-www-form-urlencoded` 是 CORS 的「簡單內容型別」,
-       跨站表單**送得出去**;而 `application/json` 會觸發預檢並被擋掉。
-       所以 JSON 端點不在 CSRF 的風險面上,表單端點才在。
-    ⚠ 日後若有端點改成接受 `text/plain` 或 `multipart`,判準要跟著改。
-    """
+
+def _all_post_routes(app) -> list:
+    """全部 POST 路由:[(path, [Form 欄位名, ...]), ...]。副作用: 無。"""
     from tests.conftest import iter_routes
 
     found = []
@@ -66,9 +80,25 @@ def _form_post_routes(app) -> list:
             for name, p in inspect.signature(endpoint).parameters.items()
             if isinstance(p.default, fastapi_params.Form)
         ]
-        if fields:
-            found.append((full_path, fields))
+        found.append((full_path, fields))
     return found
+
+
+def _form_post_routes(app) -> list:
+    """列舉「靠 cookie 認證、收表單」的 POST 路由 = **`/inbox/api/` 以外的全部 POST**。
+
+    回傳: [(path, [Form 欄位名, ...]), ...]
+    副作用: 無
+
+    🔴 T16d 改判準。原本是「端點簽章上有 `Form` 參數」—— 只帶 CSRF 欄位、
+       由 `Depends(require_csrf)` 讀表單的路由**沒有 `Form` 參數**,列舉不到:
+       2026-12-03 實際漏掉 `/t/{id}/hide`、`/admin/directory/commit`、`/admin/directory/sync`。
+       漏掉沒有任何症狀 —— 它們剛好都有 CSRF,但下一支沒有的也會一樣安靜。
+    為什麼以 `/inbox/api/` 分界:
+    🔴 `application/x-www-form-urlencoded` 是 CORS 的「簡單內容型別」,跨站表單**送得出去**;
+       `/inbox/api/` 的 JSON 端點會觸發預檢。那一區每一支另列在 `API_POST_ROUTES` 並寫理由。
+    """
+    return [(p, f) for p, f in _all_post_routes(app) if not p.startswith(API_PREFIX)]
 
 
 def _dummy_payload(fields) -> dict:
@@ -114,8 +144,14 @@ def test_every_form_post_route_requires_csrf(app_client, db_session):
 
     routes = _form_post_routes(http.app)
     assert len(routes) >= 3, f"只列舉到 {len(routes)} 支收表單的 POST 路由:{routes}"
+    # 🔴 T16d:舊判準漏掉的三支必須在列舉裡 —— 列舉退化回「只看 Form 參數」時這一行會紅
+    paths = {p for p, _ in routes}
+    for must in ("/inbox/t/{thread_id}/hide", "/inbox/admin/directory/commit", "/inbox/admin/directory/sync"):
+        assert must in paths, f"🔴 {must} 不在 CSRF 列舉裡"
 
     for path, fields in routes:
+        _grant_all(db_session)     # 前一支(角色端點)可能用假值停掉了自己的角色,見 `_grant_all`
+        path = path.replace("{thread_id}", "00000000-0000-4000-8000-000000000000")
         payload = _dummy_payload(fields)
 
         without = http.post(path, data=payload, follow_redirects=False)
@@ -136,6 +172,18 @@ def test_every_form_post_route_requires_csrf(app_client, db_session):
             f"🔴 {path} 帶了正確的 CSRF token 仍然 403 —— 這一頁沒人用得了"
             f"({with_token.text[:150]})"
         )
+
+
+def test_api_post_routes_are_exactly_the_listed_ones(app_client):
+    """`/inbox/api/` 底下的 POST 集合**等於** `API_POST_ROUTES`(T16d)。
+
+    🔴 多一支:它不在 CSRF 列舉裡、也沒有人寫過它為什麼不需要 —— 要嘛移出 `/inbox/api/`,
+       要嘛在表上寫理由。少一支:表上留著一個不存在的路由,讀的人會以為它還在。
+    """
+    http, _transport = app_client
+    found = {p for p, _ in _all_post_routes(http.app) if p.startswith(API_PREFIX)}
+    assert found == set(API_POST_ROUTES), (
+        f"多出來的:{sorted(found - set(API_POST_ROUTES))};表上多寫的:{sorted(set(API_POST_ROUTES) - found)}")
 
 
 def test_csrf_failure_is_a_distinct_error_code(app_client, db_session):

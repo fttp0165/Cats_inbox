@@ -1,0 +1,7 @@
+{# 徽章(T16c;計畫書 §3.4 ④):嵌在各 App 膠囊上的小 iframe,只有一個數字或留白。
+   🔴 不顯示任何文字訊息(錯誤、請登入都不顯示)—— 這個框只有 20px 高;未登入、待開通一律留白。
+   ⚠ 嵌入端以 `aria-hidden="true"` + `tabindex="-1"` 對讀屏軟體隱藏它;數字在面板標題再讀一次。 #}
+{% extends "layout/dock.html" %}
+{% block title %}未讀數{% endblock %}
+{% block body_class %}dock-badge-body{% endblock %}
+{% block body %}<span class="badge-num">{% if count %}{{ count if count < 100 else '99+' }}{% endif %}</span>{% endblock %}

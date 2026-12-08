@@ -1,0 +1,35 @@
+{# 一串對話(T16c;M6 計畫書 v1.3 §3.3)。需 `read_own` + 是參與者(否則 404,在資料層判)。
+   內容在 `partials/conversation.html`(窗用同一份)。
+   T36 起改兩欄:左欄 `partials/chat_side.html`(目前這段反白),右欄是這段對話;
+   窄螢幕(< 992px)只顯示右欄,「← 所有對話」回列表(寬螢幕藏起來:左欄就是所有對話)。
+   T37:右欄的訊息是同源 iframe(`dock/feed.html`,每 5 秒自己更新);回覆框與隱藏留在這一頁。
+        這一頁的 CSP 因此是 `frame-src 'self'`(路由標記,`app/main.py` 讀)。
+   ⚠ 「隱藏」只在完整頁:窗是別人頁面上的小框,少放一個破壞性按鈕(T16c 計畫段範圍)。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}與 {{ peer }} 的對話{% endblock %}
+{% block main_class %}page-chat{% endblock %}
+{% block content %}
+
+  <div class="chat" data-chat-view="thread">
+    {% include "partials/chat_side.html" %}
+    <section class="chat-main" aria-label="與 {{ peer }} 的對話">
+      <header class="page-head chat-head">
+        <div>
+          <p class="page-crumb chat-back"><a href="{{ list_href }}">{{ icons.icon("arrow", 14) }}所有對話</a></p>
+          <h1 class="page-title chat-peer">{{ peer }}</h1>
+        </div>
+        <div class="head-actions">
+          <form method="post" action="{{ base_path }}/t/{{ thread_id }}/hide">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="btn btn-sm btn-outline-secondary btn-ghost" type="submit"
+                    title="只從你的列表拿掉;對方不受影響,有新訊息時會再出現">隱藏這段對話</button>
+          </form>
+        </div>
+      </header>
+
+      {% include "partials/conversation.html" %}
+    </section>
+  </div>
+
+{% endblock %}

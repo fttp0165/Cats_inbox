@@ -1,0 +1,32 @@
+{# 完整對話頁的對話區(T37;計畫書 §3.4 ⑦;憲法 A.1 v1.16)。被 `thread.html` 以同源 iframe 嵌入。
+   需要:messages、peer、limit、state(active / paused / stopped)、refresh、refresh_seconds、
+         pause_href、resume_href、full_thread_href、thread_id。
+   🔴 沿用窗的版面但**整個 body 換掉**:沒有窗的標題列 —— 對方名字、隱藏、回覆框都在外層頁,
+      iframe 裡只有泡泡與一行狀態(不得出現第二條導覽列、登出、後台)。
+   🔴 `id="latest"` 是最後一個元素:第一次載入的 `#latest` 讓文件捲到底(捲不過頭,最新一則就貼在底部)。
+   🔴 「重新整理」一律 `target="_top"`:它開的是完整頁,完整頁 `frame-ancestors 'none'`,在 iframe 裡是空白。 #}
+{% extends "layout/dock.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}與 {{ peer }} 的對話{% endblock %}
+{% block head_extra %}{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}{% endblock %}
+{% block body_class %}feed-body{% endblock %}
+{% block body %}
+  <main class="feed-main">
+    {% if messages|length >= limit %}
+      <p class="empty-hint">只顯示最近 {{ limit }} 則。</p>
+    {% endif %}
+    {% include "partials/bubbles.html" %}
+    <p class="feed-status" id="latest">
+      {% if state == "active" %}
+        <span>{{ icons.icon("clock", 14) }}每 {{ refresh_seconds }} 秒自動更新</span>
+        <a href="{{ pause_href }}">暫停自動更新</a>
+      {% elif state == "paused" %}
+        <span>{{ icons.icon("info", 14) }}已暫停自動更新</span>
+        <a href="{{ resume_href }}">繼續</a>
+      {% else %}
+        <span>{{ icons.icon("info", 14) }}已停止自動更新(15 分鐘沒有操作)</span>
+        <a href="{{ full_thread_href }}{{ thread_id }}" target="_top">重新整理</a>
+      {% endif %}
+    </p>
+  </main>
+{% endblock %}

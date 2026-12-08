@@ -34,6 +34,8 @@
   <form class="form-card" method="post" action="{{ base_path }}/announcements/new">
     {# 🔴 綁 session 的 CSRF token(HMAC,單向)。缺了它後端一律 403 #}
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# T35e 複驗 F1:一次性送出代碼(每次算繪一個新的)。同一張表單送兩次(連點兩下、瀏覽器重送)→ 同一個代碼 → 只寄一次。 #}
+    <input type="hidden" name="submit_key" value="{{ submit_key }}">
 
     <div class="mb-3">
       <label class="form-label" for="title">標題</label>
@@ -74,6 +76,27 @@
       {{ icons.icon("user", 16) }}
       <span>收件範圍:<strong>全站</strong>。群組定向目前做不到(需契約 §4.2a L2)。</span>
     </div>
+
+    {# T35d:同時寄 Email(只寄 CB、HY;《公告寄 Email 計畫書》v1.3 §3.1、§3.7)。
+       🔴 預設不勾。SMTP 沒設定時 `disabled`(瀏覽器不送這個欄位;後端照樣會擋)。
+       🔴 只顯示**人數**,不列任何信箱。`data-recipients` 是測試抓的錨點,改版面時保留。
+       ⚠ 人數與寄送時用同一個函式算(`select_recipients`),但名冊在這之間可能被同步,實際數字以狀態頁為準。 #}
+    <div class="form-check mt-3">
+      <input class="form-check-input" type="checkbox" id="send_email" name="send_email" value="on"{% if form.send_email %} checked{% endif %}{% if not email.ready %} disabled{% endif %}>
+      <label class="form-check-label" for="send_email">同時寄 Email(只寄 {{ email.scope_label }})</label>
+    </div>
+    <div class="form-text mb-3">
+      {% if not email.ready %}
+        Email 未設定,目前只能發站內公告。
+      {% else %}
+        將寄給 {{ email.scope_label }} 營運處 <strong data-recipients="{{ email.recipients }}">{{ email.recipients }}</strong> 人
+        {%- if email.synced_at %}(名冊 {{ email.synced_at|taipei }} 同步){% else %}(名冊從未同步){% endif %};其他人只收站內公告。
+        已寄出的信收不回來;生效時間在未來、或失效時間已過的公告不能勾;每人每 24 小時最多寄 {{ email.per_window }} 則。
+      {% endif %}
+    </div>
+    {% if email.ready and email.stale_days is not none %}
+      <div class="alert alert-warning" role="alert">名冊已 {{ email.stale_days }} 天沒同步,建議先請管理員同步再寄(信箱與部門是名冊的副本)。</div>
+    {% endif %}
 
     <div class="form-actions">
       <button class="btn btn-brand" type="submit">發布</button>

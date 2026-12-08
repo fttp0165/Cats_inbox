@@ -27,9 +27,12 @@ from app.oidc import (
     log_event,
     new_code_verifier,
 )
+from app import silent_login
 from app.session import (
+    QUIET_COOKIE,
     REFRESH_MARGIN_SECONDS,
     SESSION_COOKIE,
+    SILENT_STATE_PREFIX,
     TX_COOKIE,
     TX_TTL_SECONDS,
     PendingLogin,
@@ -66,6 +69,35 @@ _ROLE_FEATURE = {
 #   (`directory:read` 的 audience mapper 會讓 token 的 aud 含 portal-admin —— 帶進每一次登入,
 #    等於每一張登入 token 都讀得到全公司名冊。portal 手冊 §2)。
 DIRECTORY_SCOPE = "openid directory:read"
+
+# T17 複驗 #5:IdP 回傳的 `error` 只認這些代碼(RFC 6749 §4.1.2.1、OIDC Core §3.1.2.6)。
+#   🔴 `error` 是網址參數 —— 任何人都能做一個連結把任意文字塞進來。原樣寫進 log 會讓使用者可控的
+#      文字(人名、查詢字串、幾 KB 的垃圾)進入 log,違反「log 只放 id、sub 與固定代碼」;
+#      原樣當錯誤代碼丟出去則會進錯誤頁與例外處理的 log。不在表上的一律記 `other`。
+_KNOWN_IDP_ERRORS = frozenset({
+    "invalid_request", "unauthorized_client", "access_denied", "unsupported_response_type",
+    "invalid_scope", "server_error", "temporarily_unavailable",
+    "interaction_required", "login_required", "account_selection_required", "consent_required",
+    "invalid_request_uri", "invalid_request_object", "request_not_supported",
+    "request_uri_not_supported", "registration_not_supported",
+})
+
+
+def _idp_error_code(error: str | None) -> str:
+    """IdP 的 `error` 參數 → 可以寫進 log 的固定代碼(已知代碼原樣,其他一律 `other`)。"""
+    return error if error in _KNOWN_IDP_ERRORS else "other"
+
+
+def _same_state(got: str | None, expected: str) -> bool:
+    """定時比對 state。
+
+    🔴 比 **bytes**,不比 str(T17 複驗 #6):`secrets.compare_digest` 遇到非 ASCII 的 str 會丟 TypeError,
+       網址上的 state 是任何人都能填的 —— 填一個 `é` 就是一個 500(而且 500 走不到安全標頭的中介層)。
+    """
+    if not got:
+        return False
+    return secrets.compare_digest(got.encode("utf-8", "surrogatepass"),
+                                  expected.encode("utf-8", "surrogatepass"))
 
 
 def _landing_path(base_path: str, roles) -> str:
@@ -170,6 +202,7 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
                 display_name=claims.get("name"),
                 bootstrap_admin_subs=settings.bootstrap_admin_subs,
                 auto_grant_reader=settings.auto_grant_reader,
+                auto_grant_sender=settings.auto_grant_sender,
             )
 
         return SessionData(
@@ -234,22 +267,27 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         回傳: 302 到依角色決定的落地頁(T18,見 `_landing_path`)
         副作用: 建立 session、設 session cookie、刪交易 cookie
         """
+        if state and state.startswith(SILENT_STATE_PREFIX):
+            # T16c:浮動窗的靜默登入。🔴 這條路上**一律轉址回窗內**,不算繪錯誤頁(見 `_silent_callback`)
+            return _silent_callback(request, code=code, state=state, error=error)
         if error:
             # IdP 明確回錯(使用者按取消、consent 被拒)——不是我方的錯,別當 500
-            log_event("oidc_callback_idp_error", error=error)
+            # 🔴 只記 / 只丟固定代碼(T17 複驗 #5,見 `_idp_error_code`)
+            # ⚠ 變數不叫 `code`:那是授權碼的名字,log 守門(`test_redline_teeth.py`)不准它進 log
+            idp_error = _idp_error_code(error)
+            log_event("oidc_callback_idp_error", error=idp_error)
             # T26:名冊同步的 step-up 也走這條 callback。它失敗時要說「沒有寫入任何資料」,
             #   不是「登入沒有完成」(那個人明明還登入著)。只在 state 對得上時才採信交易種類。
             failed = store.take_login(store.unseal(request.cookies.get(TX_COOKIE)))
-            if (failed is not None and failed.purpose == "directory" and state
-                    and secrets.compare_digest(state, failed.state)):
+            if failed is not None and failed.purpose == "directory" and _same_state(state, failed.state):
                 raise OidcError(400, "directory_step_up_failed", "名冊同步的登入確認被 IdP 拒絕")
-            raise LoginFailed(400, error, "IdP 回傳錯誤")
+            raise LoginFailed(400, idp_error, "IdP 回傳錯誤")
 
         pending = store.take_login(store.unseal(request.cookies.get(TX_COOKIE)))
         if pending is None:
             # 交易不存在:cookie 過期、被清、或**同一個 callback 被重放第二次**
             raise LoginFailed(400, "no_login_transaction", "登入交易不存在或已用過")
-        if not state or not secrets.compare_digest(state, pending.state):
+        if not _same_state(state, pending.state):
             # state 是 CSRF 防護;不符一律拒,且**不建 session**
             log_event("oidc_state_mismatch")
             raise LoginFailed(400, "state_mismatch", "state 不符")
@@ -283,6 +321,54 @@ def build_auth_router(*, settings, oidc: OidcClient, store: SessionStore, clock)
         resp = RedirectResponse(_landing_path(settings.base_path, roles), status_code=302)
         resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
         resp.delete_cookie(TX_COOKIE, path=cookie_kwargs["path"])
+        return resp
+
+    # ── T16c:浮動窗的靜默登入(後半)─────────────────────────────────
+    def _silent_callback(request: Request, *, code: str | None, state: str, error: str | None):
+        """靜默登入(`prompt=none`)回來之後。前半在 `app/silent_login.py::start`。
+
+        回傳: 302 —— 成功回交易裡存的窗內路徑;**任何**失敗回同一個路徑(沒有交易時回窗的根)並種安靜 cookie
+        副作用: 成功時建 session(首登建號照常,與一般登入同一個 `_session_from_tokens`)
+        🔴 不 raise、不算繪錯誤頁:callback 的 CSP 是 `frame-ancestors 'none'`,在 iframe 裡算繪
+           = 一片空白;轉址回 `/inbox/dock/…` 才看得到「請先登入」。
+        🔴 目的地只取自**伺服器端的交易**,不取自網址(`?next=` 一律不讀)。
+        ⚠ 失敗不分原因(IdP 說沒登入、交易過期、state 不符、換 token 失敗):對窗來說都是
+          「現在沒辦法登入」,差別只進 log。
+        """
+        # 🔴 只讀**這個 state 那一槽**的交易(T17 複驗 #4,見 `silent_login.tx_cookie_name`):
+        #    對不上的 callback 讀不到、也就吃不掉別人進行中的靜默登入。
+        tx_cookie = silent_login.tx_cookie_name(state)
+        pending = store.take_login(store.unseal(request.cookies.get(tx_cookie)))
+        ok = pending is not None and pending.purpose == "silent" and _same_state(state, pending.state)
+        target = pending.next_path if ok and pending.next_path else silent_login.dock_prefix(settings.base_path)
+        if not silent_login.is_dock_path(target, settings.base_path):
+            target = silent_login.dock_prefix(settings.base_path)   # 防呆:不可能發生,發生了也不轉去別處
+
+        def give_up():
+            return silent_login.give_up(target, store=store, base_path=settings.base_path, state=state)
+
+        if error:
+            # IdP 的固定代碼(`login_required` / `interaction_required` …)—— 但網址參數任何人都能填,
+            # 🔴 一律經白名單(T17 複驗 #5)
+            log_event("oidc_callback_idp_error", error=_idp_error_code(error), via="silent")
+            return give_up()
+        if not ok:
+            log_event("oidc_state_mismatch", via="silent")
+            return give_up()
+        if not code:
+            return give_up()
+        try:
+            tokens = oidc.exchange_code(code=code, code_verifier=pending.code_verifier)
+            data = _session_from_tokens(tokens, nonce=pending.nonce)
+        except OidcError as exc:
+            log_event("oidc_callback_failed", error=exc.code, via="silent")
+            return give_up()
+        key = store.create(data)
+        log_event("oidc_login_ok", sub=data.sub, via="silent")
+        resp = RedirectResponse(target, status_code=302)
+        resp.set_cookie(SESSION_COOKIE, store.seal(key), **cookie_kwargs)
+        resp.delete_cookie(tx_cookie, path=cookie_kwargs["path"])
+        resp.delete_cookie(QUIET_COOKIE, path=silent_login.dock_prefix(settings.base_path))
         return resp
 
     # ── T26:名冊同步(step-up)─────────────────────────────────────

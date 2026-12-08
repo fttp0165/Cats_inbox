@@ -305,10 +305,12 @@ def test_pre_grant_to_someone_who_never_logged_in(app_client_bootstrap, clock, d
     assert user.active_roles() == ["announcer"]
 
     # 對方第一次登入:自動授的 reader 照給,先派的 announcer 還在
+    # T16b 起:P_NEW 在名冊上、啟用、非共用 → 首登也自動拿到 sender(契約 §6 ③ v4.20「預設全員可寄」)。
+    #   ⚠ 本斷言原為 ["announcer", "reader"],寫在那條政策之前;改的是預期值,不是放水(dev-log T16b)。
     transport.id_token_extra = {"sub": P_NEW}
     _login(http, transport)
     db_session.expire_all()
-    assert db_session.get(AppUser, P_NEW).active_roles() == ["announcer", "reader"]
+    assert db_session.get(AppUser, P_NEW).active_roles() == ["announcer", "reader", "sender"]
 
 
 def test_pre_grant_refuses_disabled_person(app_client_bootstrap, clock, db_session):

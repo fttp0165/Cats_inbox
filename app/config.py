@@ -61,10 +61,25 @@ class Settings:
     #      但這是已知限制,不是沒想到——要「即時撤回」需一張設定表(另案)。
     auto_grant_reader: bool
 
+    # 🔴 T16b:「預設全員可寄」的全域開關(契約 §6 ③ v4.20;portal 得單方撤回)。
+    #    開著:名冊上有、啟用、在名冊、非共用帳號的人,在登入時與名冊寫入時自動拿到 `sender`。
+    #    關掉:兩個時點都不再授;**已授的不收回**(收回走角色後台,一人一筆可稽核)。
+    #    ⚠ 與 `auto_grant_reader` 互相獨立;同樣是 env,需重啟才生效。
+    auto_grant_sender: bool = True
+
     # ── T26:平台名冊端點(契約 §11.10 使用者代辦)──
     # 🔴 **只能由部署設定決定**,不接受任何 request 參數改寫(否則就是 SSRF:
     #    拿管理員剛 step-up 換到、能讀全公司名冊的 token 去打任意網址)。
     directory_url: str = "http://portal-admin:8080/v1/s2s/directory"
+
+    # ── T35c:公告寄 Email 的 SMTP relay(《公告寄 Email 計畫書》§3.8)──
+    # 🔴 原樣保留字串;檢查(裸位址、HELO 不得是平台網域、FQDN)在 `app/announce_email.py::mail_config`,
+    #    不通過就不寄(誠實標示:不假裝寄了)。四個都留空 = 不寄 Email,站內公告照常。
+    # 🔴 relay 位址是內網資訊:只放 VM 上的 `.env`,不寫進公開 repo。
+    smtp_host: str = ""
+    smtp_port: str = ""
+    smtp_from: str = ""
+    smtp_helo: str = ""
 
 
 @lru_cache(maxsize=1)
@@ -89,6 +104,13 @@ def get_settings() -> Settings:
         # 預設開啟(portal 2026-08-18 已核可);設 "0"/"false" 即回到全 deny
         auto_grant_reader=_env("INBOX_AUTO_GRANT_READER", "1").lower()
         not in ("0", "false", "no", "off"),
+        # T16b:預設開啟(契約 §6 ③ v4.20 核可);設 "0"/"false" 即停止自動授 sender
+        auto_grant_sender=_env("INBOX_AUTO_GRANT_SENDER", "1").lower()
+        not in ("0", "false", "no", "off"),
         # 空字串視同未設(`.env.example` 留空 = 用預設)
         directory_url=_env("INBOX_DIRECTORY_URL") or "http://portal-admin:8080/v1/s2s/directory",
+        smtp_host=_env("INBOX_SMTP_HOST", ""),
+        smtp_port=_env("INBOX_SMTP_PORT", ""),
+        smtp_from=_env("INBOX_SMTP_FROM", ""),
+        smtp_helo=_env("INBOX_SMTP_HELO", ""),
     )

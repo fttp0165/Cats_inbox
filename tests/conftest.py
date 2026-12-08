@@ -328,11 +328,17 @@ def pg_engine():
         # 🔴 新增表時**必須**加進這裡:漏加的話 `alembic_version` 被清掉而那張表還在,
         #    下一支測試的 `upgrade head` 會撞「relation already exists」——
         #    症狀看起來像 migration 壞了,其實是清場不完整。
-        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+        for tbl in ("announcement_email_run", "email_optout",   # T35b(`0006`;寄送紀錄有外鍵到 `announcement`)
+                    "directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
+                    "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
+                    "message_query_audit",                       # T16f(`0005`)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
+        # T16f:稽核表的觸發器函式不隨 DROP TABLE 消失;留著的話下一支的 upgrade 仍會成功
+        #   (migration 用 CREATE OR REPLACE),但「downgrade 後函式不在」那支會被上一支的殘留弄紅。
+        conn.execute(text("DROP FUNCTION IF EXISTS message_query_audit_append_only() CASCADE"))
     yield engine
     engine.dispose()
 
@@ -375,11 +381,17 @@ def models_engine():
         )
     engine = create_engine(url, future=True)
     with engine.begin() as conn:
-        for tbl in ("directory_sync_run", "directory_person",   # T26(`0004`)
+        for tbl in ("announcement_email_run", "email_optout",   # T35b(`0006`;寄送紀錄有外鍵到 `announcement`)
+                    "directory_sync_run", "directory_person",   # T26(`0004`)
                     "push_receipt", "source_app",
                     "announcement_read", "announcement", "message",
+                    "thread_participant", "thread",              # T16a(`0005`;`message` 有外鍵到 `thread`,CASCADE 會一起清)
+                    "message_query_audit",                       # T16f(`0005`)
                     "user_role", "app_user", "alembic_version"):
             conn.execute(text(f"DROP TABLE IF EXISTS {tbl} CASCADE"))
+        # T16f:稽核表的觸發器函式不隨 DROP TABLE 消失;留著的話下一支的 upgrade 仍會成功
+        #   (migration 用 CREATE OR REPLACE),但「downgrade 後函式不在」那支會被上一支的殘留弄紅。
+        conn.execute(text("DROP FUNCTION IF EXISTS message_query_audit_append_only() CASCADE"))
     yield engine
     engine.dispose()
 

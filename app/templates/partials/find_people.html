@@ -1,0 +1,58 @@
+{# 找人 → 寫第一則(T16b;T16c 抽成共用):完整頁 `direct_new.html` 與窗 `dock/new.html` 共用。
+   需要:new_action、start_action、query、people、more、limit、body_max、send_notice、csrf_token。
+   🔴 查詢以 **POST** 送出:查的可能是一個人名,放進 URL 會留在瀏覽器歷史、access log 與 Referer。
+   🔴 GET 只有查詢表單,**不列任何人** —— 不把整份名冊倒出來(找人最多 20 筆)。
+   🔴 名冊的值(帳號、姓名、部門)在 `app/direct.py::find_people` 已剔除不可見字元;這裡照常跳脫,不得加 `|safe`。
+   🔴 `send_notice` 的「管理員可依程序查閱訊息」是憲法 A.3 例外條件 ③ 的告知,**不得拿掉**。
+   ⚠ 零 JS(CSP 無 script-src):每一筆的寫信表單用 `<details>` 收合;每個 `<form>` 都要帶 csrf_token。 #}
+{% import "layout/icons.html" as icons %}
+<div class="note mb-3">
+  {{ icons.icon("info", 16) }}
+  <span>{{ send_notice }}</span>
+</div>
+
+<form class="form-card find-form" method="post" action="{{ new_action }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label class="form-label" for="q">帳號或姓名</label>
+  <div class="find-row">
+    <input class="form-control" id="q" name="q" maxlength="64" value="{{ query or '' }}"
+           placeholder="例:1001、王小明、Wang" autocomplete="off" required>
+    <button class="btn btn-brand" type="submit">找人</button>
+  </div>
+</form>
+
+{% if query is not none %}
+  {% if not query %}
+    <p class="empty-hint">請輸入帳號或姓名的一部分。</p>
+  {% elif not people %}
+    <p class="empty-hint">找不到收得到站內信的人。已停用或不在名冊上的帳號不會列出。</p>
+  {% else %}
+    <ul class="people-list">
+      {% for p in people %}
+        <li class="person-card">
+          <div class="person-id">
+            <strong class="person-account">{{ p.username }}</strong>
+            {% if p.name_zh or p.name %}<span class="person-name">· {{ p.name_zh }} {{ p.name }}</span>{% endif %}
+            {% if p.org %}<span class="person-org">{{ p.org }}</span>{% endif %}
+          </div>
+          <details class="person-compose">
+            <summary>{{ icons.icon("edit", 15) }}寫信</summary>
+            <form method="post" action="{{ start_action }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="recipient" value="{{ p.sub }}">
+              <label class="form-label visually-hidden" for="body-{{ loop.index }}">內容</label>
+              <textarea class="form-control" id="body-{{ loop.index }}" name="body" rows="4"
+                        maxlength="{{ body_max }}" required placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+              <div class="form-actions">
+                <button class="btn btn-brand" type="submit">送出</button>
+              </div>
+            </form>
+          </details>
+        </li>
+      {% endfor %}
+    </ul>
+    {% if more %}
+      <p class="empty-hint">只顯示前 {{ limit }} 筆,請把關鍵字打長一點。</p>
+    {% endif %}
+  {% endif %}
+{% endif %}

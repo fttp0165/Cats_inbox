@@ -68,6 +68,13 @@ class IdempotencyKeyReused(OidcError):
         )
 
 
+# `Idempotency-Key`:1–128 個**可見** ASCII 字元(0x21–0x7E,不含空白)。推送 API(T14a)與
+# 公告寄 Email 的 API(T35e 複驗 F1)共用這一條 —— 兩份會漂移,而呼叫方會被兩套規則搞混。
+# ⚠ 不做任何正規化(不去引號、不轉大小寫):key 的比對必須逐字,
+#   正規化會讓兩把不同的 key 撞在一起 —— 而撞在一起的第二則會被當成重送。
+IDEMPOTENCY_KEY_RE = re.compile(r"^[\x21-\x7e]{1,128}$")
+
+
 # T21:C0 控制字元(保留 \t \n \r)與 DEL。見 `require_text`。
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 

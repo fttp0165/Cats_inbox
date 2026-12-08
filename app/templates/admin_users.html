@@ -11,7 +11,12 @@
    🔴 零 JavaScript(CSP 無 `script-src`),所以角色開關是**純表單**(POST + CSRF),篩選是**連結**(GET)。
    🔴 姓名、帳號、部門來自平台名冊,**一律預設跳脫輸出**(`{{ }}`,不用 `|safe`)——姓名可由本人在 Keycloak 自改。
    🔴 共用帳號不給 admin / announcer 的「啟用」按鈕(後端也擋,T26 計畫書 §3.4);已啟用的仍給「停用」(收權不設限)。
-   ⚠ 樣式只能加 class;`style="…"` 屬性會被 CSP 擋掉(T10)。 #}
+   ⚠ 樣式只能加 class;`style="…"` 屬性會被 CSP 擋掉(T10)。
+   T30:預設不列已停用的人(「已停用」篩選仍查得到)。
+   T31:批次表單在表格**外面**(表單不能巢狀),每列的勾選框以 `form="bulk-roles"` 掛上去;「全選」是 GET 連結。
+   T32:部門清單是 `<details>` 裡的連結(不是 GET 表單 —— 那張表單會被 CSRF 列舉守門要求帶 token,
+        而 token 放進 GET 會進網址列與瀏覽紀錄);每張 POST 表單帶 `view`,按完回到同一個檢視。
+   T33:表頭是排序連結;連結一律由後端的 `href()` 組,篩選 / 部門 / 排序互相保留。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
 {% block title %}角色後台{% endblock %}
@@ -22,9 +27,17 @@
     <div>
       <h1 class="page-title">角色後台</h1>
       <p class="page-sub">
-        <span>共 {{ total_rows }} 人{% if show != 'all' %}(篩選後 {{ rows|length }} 人){% endif %}</span>
+        {% if show == 'disabled' %}
+        <span>已停用 {{ disabled_total }} 人{% if filtered and view.dept %}(篩選後 {{ rows|length }} 人){% endif %}</span>
+        {% else %}
+        <span>共 {{ active_total }} 人{% if filtered %}(篩選後 {{ rows|length }} 人){% endif %}{% if disabled_total %} · 已停用 {{ disabled_total }} 人不列出{% endif %}</span>
+        {% endif %}
         <span class="pill {{ 'pill-green' if auto_grant_reader else 'pill-amber' }}">
           自動授 reader:{{ '開啟' if auto_grant_reader else '關閉' }}
+        </span>
+        {# T16b:「預設全員可寄」的開關(契約 §6 ③;portal 得單方撤回 → 關閉時要看得出來) #}
+        <span class="pill {{ 'pill-green' if auto_grant_sender else 'pill-amber' }}">
+          自動授 sender:{{ '開啟' if auto_grant_sender else '關閉' }}
         </span>
       </p>
     </div>
@@ -37,6 +50,10 @@
       {# T14a:推送來源登記在另一頁(同為 admin 專屬)。少了這個入口,來源登記頁只能手打網址。 #}
       {% if can_manage_sources %}
       <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/sources">推送來源登記</a>
+      {% endif %}
+      {# T16f:訊息查詢(憲法 A.3 唯一例外;每次查詢都留稽核)。有 audit_messages 才顯示 #}
+      {% if can_audit_messages %}
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages">訊息查詢</a>
       {% endif %}
     </div>
   </header>
@@ -54,27 +71,77 @@
     </span>
   </div>
 
-  {# 篩選:GET 連結(值都不是個資) #}
-  <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="篩選">
+  {% if bulk_result %}
+  <div class="note mb-3" role="status">
+    {{ icons.icon("check", 16) }}
+    <span>
+      已處理 {{ bulk_result.ok }} 人({{ '啟用' if bulk_result.enabled else '停用' }} <code>{{ bulk_result.role }}</code>)
+      {%- if bulk_result.skip %};略過 {{ bulk_result.skip }} 人(平台已停用、本服務已停用、共用帳號不給 <code>sender</code>,或查無此人){% endif %}。
+    </span>
+  </div>
+  {% endif %}
+
+  {# 篩選:GET 連結(值都不是個資;部門名稱只進網址,存取紀錄只記路徑 —— T21) #}
+  <nav class="d-flex flex-wrap align-items-start gap-2 mb-3" aria-label="篩選">
     {% for key, label in filters.items() %}
       <a class="btn btn-sm btn-ghost {{ 'btn-secondary' if key == show else 'btn-outline-secondary' }}"
-         href="{{ base_path }}/admin/users{{ '' if key == 'all' else '?show=' ~ key }}"
+         href="{{ href(show=key) }}"
          {% if key == show %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
+    {% if dept_options or view.dept %}
+    <details class="dept-filter">
+      <summary class="btn btn-sm btn-ghost {{ 'btn-secondary' if view.dept else 'btn-outline-secondary' }}">部門:{{ dept_label or '全部' }} ▾</summary>
+      <ul class="dept-list">
+        <li><a href="{{ href(dept=None) }}"{% if not view.dept %} aria-current="true"{% endif %}>全部部門</a></li>
+        {% for o in dept_options %}
+        <li class="dept-d{{ [o.depth, 3]|min }}"><a href="{{ href(dept=o.value) }}"{% if o.value == view.dept %} aria-current="true"{% endif %}>{{ o.label }} <span class="dept-count">{{ o.count }}</span></a></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
   </nav>
 
+  {% macro sort_th(key, label) %}
+    {% set h = sort_heads[key] %}
+    <th{% if h.active %} aria-sort="{{ 'ascending' if h.dir == 'asc' else 'descending' }}"{% endif %}>
+      <a class="sort-link" href="{{ h.href }}">{{ label }}{% if h.active %} {{ '▲' if h.dir == 'asc' else '▼' }}{% endif %}</a>
+    </th>
+  {% endmacro %}
+
   <div class="table-card mb-3">
+    {# T31:批次表單。勾選框在表格裡,以 form 屬性掛到這裡;按哪個鈕就送哪個 enabled #}
+    <form id="bulk-roles" class="bulk-bar" method="post" action="{{ base_path }}/admin/users/roles/bulk">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if view_qs %}<input type="hidden" name="view" value="{{ view_qs }}">{% endif %}
+      <label class="small fw-semibold" for="bulk-role">勾選的人:</label>
+      <select class="form-select form-select-sm w-auto" id="bulk-role" name="role">
+        {% for r in bulk_roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+      </select>
+      <button type="submit" name="enabled" value="1" class="btn btn-sm btn-primary">啟用</button>
+      <button type="submit" name="enabled" value="0" class="btn btn-sm btn-outline-secondary btn-ghost">停用</button>
+      <span class="small">
+        {% if select_all %}<a href="{{ href() }}">全部取消</a>
+        {% elif rows|length > bulk_max %}這一頁 {{ rows|length }} 人,一次最多 {{ bulk_max }} 人 —— 請先篩選部門再全選
+        {% else %}<a href="{{ href(select='all') }}">全選這一頁({{ rows|length }} 人)</a>{% endif %}
+      </span>
+      <span class="form-text m-0">批次只處理 reader / sender(announcer、admin 請逐人按);共用帳號不給 sender、已停用的人略過。</span>
+    </form>
     <div class="table-responsive">
       <table class="table table-sm table-hover align-middle">
         <thead>
           <tr>
-            <th>帳號</th><th>姓名</th><th>部門</th><th>平台狀態</th><th>本服務</th>
+            <th class="col-check"><span class="visually-hidden">勾選</span></th>
+            {{ sort_th("username", "帳號") }}{{ sort_th("name", "姓名") }}{{ sort_th("dept", "部門") }}<th>平台狀態</th>{{ sort_th("login", "本服務") }}
             {% for r in all_roles %}<th>{{ r }}</th>{% endfor %}
           </tr>
         </thead>
         <tbody>
         {% for row in rows %}
-          <tr>
+          <tr id="u-{{ row.sub }}">
+            <td class="col-check">
+              <input class="form-check-input" type="checkbox" name="subs" value="{{ row.sub }}" form="bulk-roles"
+                     aria-label="勾選 {{ row.username or row.sub }}"{% if select_all and rows|length <= bulk_max %} checked{% endif %}>
+            </td>
             <td>
               {{ row.username or '—' }}
               <code class="d-block sub-code small">{{ row.sub }}</code>
@@ -115,6 +182,7 @@
                 <input type="hidden" name="sub" value="{{ row.sub }}">
                 <input type="hidden" name="role" value="{{ r }}">
                 <input type="hidden" name="enabled" value="{{ '0' if on else '1' }}">
+                {% if view_qs %}<input type="hidden" name="view" value="{{ view_qs }}">{% endif %}
                 {# T20:按鈕寫**動作**(停用 / 啟用),狀態另以文字標示(A11Y-07)。顏色(is-on / is-off)仍表示現在的狀態。 #}
                 <span class="role-state">{{ '啟用中' if on else '未啟用' }}</span>
                 <button type="submit" class="role-toggle {{ 'is-on' if on else 'is-off' }}"
@@ -125,7 +193,7 @@
             {% endfor %}
           </tr>
         {% else %}
-          <tr><td colspan="{{ 5 + all_roles|length }}" class="text-secondary">這個篩選下沒有人。</td></tr>
+          <tr><td colspan="{{ 6 + all_roles|length }}" class="text-secondary">這個篩選下沒有人。</td></tr>
         {% endfor %}
         </tbody>
       </table>

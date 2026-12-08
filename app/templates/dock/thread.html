@@ -1,0 +1,13 @@
+{# 窗:一串對話(T16c)。內容與完整頁同一份 `partials/conversation.html`;回覆送到窗內端點、轉回窗內。
+   ⚠ 窗內沒有「隱藏」(計畫段範圍)。 #}
+{% extends "layout/dock.html" %}
+{% block title %}與 {{ peer }} 的對話{% endblock %}
+{% block head %}
+  <a class="dock-back" href="{{ list_href }}">{{ icons.icon("arrow", 14) }}<span class="dock-peer">{{ peer }}</span></a>
+{% endblock %}
+{% block head_actions %}
+  <a class="dock-link" href="{{ full_thread_href }}{{ thread_id }}" target="_top">在完整頁面開啟</a>
+{% endblock %}
+{% block content %}
+  {% include "partials/conversation.html" %}
+{% endblock %}

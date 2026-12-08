@@ -64,4 +64,7 @@ ENV FORWARDED_ALLOW_IPS=172.16.0.0/12
 # T27:`--log-config app/log_config.json` —— uvicorn 自己的 log(啟動 / 關閉、未處理例外)也改成
 #   單行 JSON 寫 stdout(formatter 在 `app/logjson.py`);例外只記型別與位置,不記訊息與 traceback 文字。
 #   ⚠ 設定檔裡 `uvicorn.access` 也是靜音的:即使有人拿掉 `--no-access-log`,完整 URL 仍不會進 log。
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--log-config", "app/log_config.json"]
+# T35e 複驗 F8:`--workers 1` 寫死 —— 不寫的話 uvicorn 會讀 `WEB_CONCURRENCY`;多 worker 時,後起的 worker
+#   在啟動鉤子裡會把**別的 worker 正在寄**的公告 Email 標成中斷(`app/main.py::on_startup_email_check`)。
+#   改成多 worker 之前,先重想那個啟動鉤子。
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--no-access-log", "--log-config", "app/log_config.json"]

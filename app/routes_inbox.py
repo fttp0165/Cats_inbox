@@ -23,16 +23,17 @@ import uuid
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
-from sqlalchemy import select
 
-from app.models import CATEGORY_DIRECT, DirectoryPerson
-from app.templating import account_label, make_templates, nav_context
+from app.models import CATEGORY_DIRECT
+from app.templating import make_templates, nav_context
 from app.authz import (
     CAP_READ_OWN,
     Forbidden,
     require_capability,
 )
 from app.csrf import csrf_token_for, require_csrf
+from app.deps import current_identity
+from app import whats_new
 from app.db import session_scope
 from app.oidc import log_event
 from app.repo import (
@@ -116,17 +117,13 @@ def _sender_labels(session, rows) -> dict[str, str]:
        帳號不行(優化計畫書 §5.3 ④「一律並列帳號」)—— 只有姓名的標示可以冒充別人,`sub` 不能。
     🔴 系統訊息不查:`system` 的 `sender_sub` 恆為空,來源以 `source_app` 標示。
     """
+    # T16c:改走 `direct.person_labels`(對話頁共用)。原本這裡自己查名冊、**沒有剔除不可見字元** ——
+    #   同一個名字在收件匣與對話頁會顯示成兩個樣子,而收件匣這一邊可以被雙向字元改寫(驗收 10)。
+    #   「名冊列在、但帳號空白 → 退回 sub」的規則一併搬過去,沒有改。
+    from app import direct
+
     subs = {m.sender_sub for m in rows if m.category == CATEGORY_DIRECT and m.sender_sub}
-    if not subs:
-        return {}
-    people = session.scalars(select(DirectoryPerson).where(DirectoryPerson.sub.in_(subs)))
-    return {
-        p.sub: account_label(p.username, p.name_zh, p.name, p.sub)
-        for p in people
-        # 🔴 名冊列在、但**帳號空白** → 讓呼叫方退回 sub(與查不到同一個答案)。
-        #    不能只顯示姓名:姓名可自改,沒有帳號並列就能冒充別人。
-        if p.username
-    }
+    return direct.person_labels(session, subs)
 
 
 def build_inbox_router(*, settings) -> APIRouter:
@@ -241,6 +238,8 @@ def build_inbox_router(*, settings) -> APIRouter:
                 #    `sender_sub` 與姓名;要不要露出屬 T16a)。
                 if m.category == CATEGORY_DIRECT:
                     item["sender_label"] = labels.get(m.sender_sub) or m.sender_sub
+                    # T16c:「開啟對話」連結。與 sender_label 同一個理由只進頁面 context、不進 API
+                    item["thread_id"] = str(m.thread_id) if m.thread_id else None
                 items.append(item)
             unread = count_unread(session, recipient_sub=sub)
             announcements = [
@@ -349,5 +348,35 @@ def build_inbox_router(*, settings) -> APIRouter:
                     n_ann += 1
         log_event("read_all", sub=sub, messages=n_msg, announcements=n_ann)
         return _back()
+
+    @router.post("/whats-new/seen", include_in_schema=False)
+    def whats_new_seen(
+        request: Request,
+        next_: str = Form("", alias="next"),
+        identity=Depends(current_identity),
+        _csrf=Depends(require_csrf),
+    ):
+        """更新說明的「知道了」(T34):記住這個瀏覽器看過當前版,303 回原頁。
+
+        參數: next — 要回去的路徑(只接受 `/inbox/` 底下,見 `whats_new.safe_next`)
+        回傳: 303 + Set-Cookie `inbox_seen_version=<執行中的版號>`
+        錯誤: 未登入 → 401;CSRF 不符 → 403
+        副作用: 只設 cookie,不寫資料庫、不寫 log(沒有值得留的事件)
+
+        🔴 cookie 的值**一律是伺服器的 `__version__`**,不收表單送來的版號 ——
+           收了的話,有人送一個很大的版號就能讓自己以後再也看不到說明;
+           無害,但「前端傳入的值一律不採信」是本專案的規矩(憲法 A.3)。
+        🔴 相依的順序:先認身分(401)再驗 CSRF(403)—— 未登入的人該被叫去登入,
+           不是被告知「token 不符」。
+        """
+        import app as _app
+
+        resp = RedirectResponse(whats_new.safe_next(next_, settings.base_path), status_code=303)
+        resp.set_cookie(
+            whats_new.SEEN_COOKIE, _app.__version__,
+            max_age=whats_new.SEEN_COOKIE_MAX_AGE,
+            **request.app.state.session_store.cookie_kwargs(settings.base_path),
+        )
+        return resp
 
     return router
