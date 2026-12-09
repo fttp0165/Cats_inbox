@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cats-inbox 通知寄 Email 計畫書(O9:管理員異常通知 + 每日未讀摘要)</title>
+<style>
+:root { color-scheme: light; }
+body { background:#ffffff; color:#1f2328; margin:0 auto; padding:2rem 1.2rem 4rem;
+       max-width:60rem; line-height:1.65;
+       font-family:-apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",
+                   "PingFang TC",sans-serif; }
+h1 { font-size:1.7rem; border-bottom:2px solid #d0d7de; padding-bottom:.4rem; }
+h2 { font-size:1.35rem; border-bottom:1px solid #d8dee4; padding-bottom:.3rem; margin-top:2.2rem; }
+h3 { font-size:1.12rem; margin-top:1.8rem; }
+h4 { font-size:1rem; margin-top:1.4rem; }
+p, li { overflow-wrap:break-word; }
+a { color:#0b57d0; }
+code { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:4px;
+       padding:.08em .35em; font-size:.92em;
+       font-family:ui-monospace,SFMono-Regular,Consolas,"Noto Sans Mono CJK TC",monospace; }
+pre { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:6px;
+      padding: .8rem 1rem; overflow-x:auto; line-height:1.5; }
+pre code { background:none; border:none; padding:0; }
+blockquote { margin:1rem 0; padding:.5rem 1rem; border-left:4px solid #c9d1d9;
+             background:#f8f9fb; color:#4b535d; }
+blockquote p { margin:.35rem 0; }
+.tablewrap { overflow-x:auto; margin:1rem 0; }
+table { border-collapse:collapse; font-size:.95em; min-width:50%; }
+th, td { border:1px solid #d0d7de; padding:.4rem .65rem; text-align:left; vertical-align:top; }
+th { background:#f6f8fa; }
+tr:nth-child(even) td { background:#fbfcfd; }
+hr { border:none; border-top:1px solid #d0d7de; margin:2rem 0; }
+figure.svg { margin:1.2rem 0; text-align:center; }
+figure.svg svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<h1>cats-inbox 通知寄 Email 計畫書(O9:管理員異常通知 + 每日未讀摘要)</h1>
+<p><strong>建立日期:</strong> 2026-12-09 14:29<br><strong>最後更新:</strong> 2026-12-09 14:29<br><strong>版本:</strong> v1.0<br><strong>對應任務:</strong> T43–T46(任務表 O9,⬜ 待核可)<br><strong>對應問題:</strong> Q-20261209-1344-2(選 A:只寄異常、即時)、Q-20261209-1344-3(選 A:每日一封摘要,只有數字)、Q-20261209-1344-1(SMTP 設定,已記進發版 SOP v1.16)<br><strong>需求來源:</strong> Benny 2026-12-09「SMTP 設定 紀錄寫入之後 可以寫發信通知管理員 與未讀訊息或公告通知」<br><strong>性質:</strong> ⬜ <strong>待核可</strong>(憲法第二條3:大任務先計畫、經確認後動工)。🔴 <strong>要修憲</strong>:A.1「MVP 不做」列有「人對人訊息與系統通知寄 Email」(§7)。</p>
+<hr>
+<h2>0. 一頁摘要</h2>
+<div class="tablewrap"><table><thead><tr><th></th><th>管理員異常通知(T44)</th><th>每日未讀摘要(T45)</th></tr></thead><tbody><tr><td>寄給誰</td><td>有 <code>admin</code> 角色、名冊上有<strong>已驗證</strong>信箱的人</td><td>有 <code>reader</code> 且未停用、名冊上有已驗證信箱、部門在 <strong>CB / HY</strong>、<strong>沒有退訂</strong>的人</td></tr><tr><td>什麼時候</td><td>事情發生時(同一種事 1 小時最多 1 封)</td><td><strong>平日 08:40(UTC+8)</strong> 一次</td></tr><tr><td>信裡有什麼</td><td>事件種類、時間、數字(幾封失敗)、後台連結</td><td>「N 則未讀訊息、M 則未讀公告」+ 收件匣連結 + 退訂連結</td></tr><tr><td>🔴 信裡<strong>沒有</strong></td><td>任何收件人信箱、公告標題 / 內文、SMTP 錯誤原文</td><td>任何訊息的<strong>主旨、內文、寄件人</strong>;公告標題</td></tr><tr><td>什麼時候<strong>不寄</strong></td><td>—</td><td>上次摘要之後<strong>沒有新的未讀</strong>(只有舊的未讀不寄,免得天天寄同一封)</td></tr></tbody></table></div>
+<p>資料:🟡 <strong>加表</strong>(migration <code>0007</code>:三張表,§4)。不改既有表、不 UPDATE 既有資料。</p>
+<hr>
+<h2>1. 現況(查證過的事實,2026-12-09)</h2>
+<ol><li>寄信模組已在(T35c,<code>app/announce_email.py</code>):SMTP relay、裸位址 From、HELO 檢查、50 人一批、log 只記 id 與數字、<code>email_config</code> 啟動檢查。<strong>本計畫共用它的設定與連線</strong>,不另立一套。</li><li>已驗證信箱只在名冊(<code>directory_person</code>,同步時只存 <code>email_verified=true</code> 的,T35b)。</li><li>未讀數已有現成算法:徽章用的 <code>count_unread</code> + <code>count_unread_announcements</code>(<code>app/routes_direct.py::_unread_totals</code>)。摘要用<strong>同一個</strong>算法 —— 兩份算法會漂移,信上的數字跟徽章對不上。</li><li>名冊同步是<strong>管理員手動按</strong>的(T26「從平台同步」);失敗時按的人當下看得到,其他管理員看不到。</li><li>公告寄信在背景跑(<code>deliver_in_background</code>):失敗或中斷只寫進寄送紀錄(<code>announcement_email_run</code>),<strong>沒有人會被通知</strong>。</li><li>服務只跑 <strong>1 個 worker</strong>(Dockerfile <code>--workers 1</code> 寫死,T35e F8);沒有 cron、沒有佇列(憲法 A.1 刻意極簡)。</li><li>現行 SMTP:port 25、不認證、不加密(發版 SOP v1.16 §4.0)。</li></ol>
+<hr>
+<h2>2. 設計</h2>
+<h3>2.1 管理員異常通知(T44;Q-20261209-1344-2 A)</h3>
+<p><strong>事件(只有這三種):</strong></p>
+<div class="tablewrap"><table><thead><tr><th>事件</th><th>觸發點</th><th>信上的數字</th></tr></thead><tbody><tr><td><code>announce_email_failed</code></td><td>公告寄信結束時有失敗批次,或被標 <code>interrupted</code></td><td>公告 id、應寄 / 已寄 / 失敗人數</td></tr><tr><td><code>directory_sync_failed</code></td><td>「從平台同步」失敗</td><td>失敗種類(連不到 / 權限 / 回應格式),<strong>不含</strong>名冊內容</td></tr><tr><td><code>digest_failed</code></td><td>每日摘要整批失敗或中斷(T45)</td><td>應寄 / 已寄 / 失敗人數</td></tr></tbody></table></div>
+<ul><li><strong>節流:</strong> 同一種事件 1 小時內最多寄 1 封(<code>admin_alert</code> 表記「上次寄出時間」);第 2 次起只寫 log。理由:relay 壞掉時每一則公告都會失敗,不節流就是一場信件風暴。</li><li><strong>收件人:</strong> <code>admin</code> 角色(未停用)× 名冊已驗證信箱。<strong>不受 CB / HY 範圍限制</strong>(範圍是公告的政策;管理員收的是維運信)。沒有任何管理員有信箱 → 只寫 log <code>admin_alert_no_recipient</code>。</li><li><strong>寄不出去:</strong> 不重試(通知管理員「寄信壞了」的那封信本身也走同一台 relay)。log 照記,後台頁面照樣看得到原事件。</li></ul>
+<h3>2.2 每日未讀摘要(T45;Q-20261209-1344-3 A)</h3>
+<ul><li><strong>時間:</strong> 平日(週一–五)<strong>08:40</strong>(UTC+8)。🔴 <strong>排程在服務自己的行程裡</strong>(啟動時開一條背景執行緒,睡到下一個時間點):&lt;br&gt;沒有 cron、沒有佇列,符合 A.1 的極簡;只有 1 個 worker,不會兩條執行緒同時寄。</li><li><strong>一天只寄一次(重啟也不重寄):</strong> 寄之前先在 <code>digest_run</code> 插入當天日期一列(日期 UNIQUE)。插不進去 = 今天寄過(或正在寄),直接跳過。&lt;br&gt;容器在 08:40 之後才起來:當天 12:00 前補寄一次;過了 12:00 不補(早上的摘要下午才到沒有意義)。</li><li><strong>誰會收到:</strong> reader 未停用 × 名冊已驗證信箱 × 部門在 CB / HY(與公告寄信<strong>同一個</strong>範圍常數 <code>EMAIL_ORG_ROOTS</code>)× 沒有退訂摘要 × <strong>有新的未讀</strong>。</li><li><strong>「有新的未讀」:</strong> 未讀訊息或未讀公告裡,至少一則的時間晚於這個人<strong>上一次收到摘要</strong>的時間(沒收過 = 晚於 24 小時前)。只有舊的未讀 → 不寄。</li><li><strong>信:</strong> 一人一封(數字是個人的);同一條 SMTP 連線連續寄。主旨 <code>[站內信] 你有 N 則未讀</code>;內文只有兩個數字、收件匣連結 <code>https://catsapp.sporton.com.tw/inbox/</code>、退訂連結(設定頁)。純文字,無追蹤像素、無 HTML。</li><li><strong>退訂:</strong> 設定頁加一個勾選「每日未讀摘要寄到我的 Email」(預設勾;取消 = <code>digest_optout</code> 一列,只存 <code>sub</code>)。與「公告寄 Email」的退訂<strong>分開</strong>(兩種信性質不同,一個關掉不該連帶另一個)。</li><li><strong>寄送紀錄:</strong> <code>digest_run</code> 記日期、應寄 / 已寄 / 失敗人數、狀態;<strong>不存收件人清單、不存信箱</strong>。每人「上次收到摘要的時間」存在 <code>digest_recipient_state</code>(<code>sub</code>、時間)。</li></ul>
+<h3>2.3 共用</h3>
+<ul><li>SMTP 設定、From / HELO 檢查、連線工廠:共用 <code>announce_email</code> 的 <code>mail_config</code> 與 <code>_default_smtp_factory</code>(抽到共用處,不複製)。<code>email_config</code> 不是 <code>ready</code> → 兩種信都不寄,啟動 log 照舊說明原因。</li><li>log 只記事件、id、數字、<code>sub</code>;<strong>不記信箱、不記信件內容、不記 SMTP 例外原文</strong>(與公告寄信同一條紅線)。</li></ul>
+<hr>
+<h2>3. 紅線對照</h2>
+<div class="tablewrap"><table><thead><tr><th>紅線</th><th>本計畫怎麼守</th></tr></thead><tbody><tr><td>A.3 訊息主旨與內容不進 log</td><td>log 不記信件內容;摘要信本身也<strong>不含</strong>主旨、內文、寄件人</td></tr><tr><td>A.3 身分只認 <code>sub</code>;人員資料不進 log</td><td>收件人以 <code>sub</code> 選;log 只有 <code>sub</code> 與數字</td></tr><tr><td>契約 §4.2b 第 8、9、10 條(信箱)</td><td>只用已驗證信箱;信箱不當查詢條件;可退訂</td></tr><tr><td>A.3 <code>action_url</code> 只接受同站</td><td>信裡只有兩個同站連結,寫死在程式</td></tr><tr><td>A.1 不輪詢、無佇列</td><td>排程是行程內一條睡覺的執行緒,不是輪詢使用者;不加佇列</td></tr></tbody></table></div>
+<hr>
+<h2>4. 對現有資料的影響</h2>
+<p>🟡 <strong>加表</strong>(migration <code>0007</code>,可 downgrade):</p>
+<div class="tablewrap"><table><thead><tr><th>表</th><th>欄位</th><th>用途</th></tr></thead><tbody><tr><td><code>admin_alert</code></td><td><code>kind</code>(PK)、<code>last_sent_at</code></td><td>節流</td></tr><tr><td><code>digest_run</code></td><td><code>run_date</code>(UNIQUE)、<code>started_at</code>、<code>finished_at</code>、<code>status</code>、<code>intended</code> / <code>sent</code> / <code>failed</code></td><td>一天一次、寄送紀錄</td></tr><tr><td><code>digest_optout</code></td><td><code>sub</code>(PK)、<code>created_at</code></td><td>退訂摘要</td></tr><tr><td><code>digest_recipient_state</code></td><td><code>sub</code>(PK)、<code>last_sent_at</code></td><td>「有新的未讀」的比較基準</td></tr></tbody></table></div>
+<ul><li>既有表不改、不 UPDATE。</li><li>上線依 SOP §4.1:VM 先備份 + 還原演練,<code>up -d</code> 後 <code>alembic current</code> = <code>0007 (head)</code>;本機 up → down → up 演練(第八條6)。</li></ul>
+<hr>
+<h2>5. 任務拆分</h2>
+<div class="tablewrap"><table><thead><tr><th>編號</th><th>內容</th><th>估時(我做)</th></tr></thead><tbody><tr><td><strong>T43</strong></td><td>migration <code>0007</code>(四張表)+ 寄信共用層(自 <code>announce_email</code> 抽出設定與連線)</td><td>1.5 h</td></tr><tr><td><strong>T44</strong></td><td>管理員異常通知:三種事件、節流、收件人;接到公告寄信與名冊同步的失敗路徑</td><td>2 h</td></tr><tr><td><strong>T45</strong></td><td>每日摘要:背景排程、一天一次、新未讀判斷、一人一封;設定頁退訂</td><td>3 h</td></tr><tr><td><strong>T46</strong></td><td>安全複驗(紅線逐條反向測試)+ 修憲回寫 + 發版 <strong><code>v0.4.0</code></strong>(次版號:新增一類對外動作)</td><td>1.5 h</td></tr></tbody></table></div>
+<p>每個任務照第三條先寫紅測試。SMTP 一律用測試替身,<strong>不寄真的信</strong>;真寄的驗收在 VM 換版後做(§6 第 5 條)。</p>
+<hr>
+<h2>6. 驗收標準</h2>
+<ol><li><strong>管理員通知:</strong> 公告寄信有失敗 → 每位有信箱的 admin 收到一封;1 小時內再失敗 → 不再寄、log 有記;非 admin 收不到;信裡沒有任何收件人信箱與公告標題(測試逐字檢查)。</li><li><strong>摘要一天一次:</strong> 同一天呼叫兩次只寄一次;服務在 08:40 之後、12:00 前啟動 → 補寄一次;12:00 後啟動 → 不寄。</li><li><strong>摘要收件人:</strong> CB / HY 以外、退訂、停用、信箱未驗證、只有舊未讀的人 → 都收不到(各一支反向測試)。</li><li><strong>摘要內容:</strong> 信上的數字 = 徽章的數字;信裡沒有任何訊息主旨、內文、寄件人帳號或姓名(以測試資料裡的特殊字串比對)。</li><li><strong>真寄(VM,換版後):</strong> Benny 自己的信箱收到一封摘要、一封管理員測試通知;寄送紀錄頁的數字與收到的一致。</li><li>本機全套 + CI 綠;migration up → down → up 演練過。</li></ol>
+<hr>
+<h2>7. 修憲(核可後同批)</h2>
+<p>憲法 <strong>A.1「MVP 不做」</strong>:</p>
+<ul><li>現行:「<strong>人對人訊息與系統通知寄 Email</strong>(公告可由發布人勾選寄 Email …)」</li><li>改為:「~~人對人訊息與系統通知寄 Email~~ <strong>逐則</strong>把人對人訊息或系統通知寄到 Email(<strong>每日未讀摘要只寄數字</strong>、<strong>管理員異常通知</strong>為例外,見 <code>docs/plans/通知寄Email計畫書.md</code>,v1.20)」</li></ul>
+<p>憲法 <strong>A.3</strong> 新增一條紅線(本專案自我加嚴):</p>
+<ul><li>🔴 <strong>寄出去的信不得含任何訊息的主旨、內文、寄件人</strong>(公告寄 Email 例外:那是發布人勾選、內容本來就給全員看的公告)。理由:信離開系統之後,轉寄、備份、外部信箱都不在 A.3 的保護範圍內;私訊內文一旦進了信,「管理員查訊息要填事由」那一整套就被繞過了。</li></ul>
+<hr>
+<h2>8. 待你決定(都有建議值;回「照建議」即全部採用)</h2>
+<div class="tablewrap"><table><thead><tr><th>#</th><th>問題</th><th>建議</th><th>其他選項</th></tr></thead><tbody><tr><td>①</td><td>摘要的時間</td><td><strong>平日 08:40</strong></td><td>每天 08:40(含週末)· 你指定時間</td></tr><tr><td>②</td><td>只有舊的未讀時寄不寄</td><td><strong>不寄</strong>(有新的才寄)</td><td>有未讀就天天寄</td></tr><tr><td>③</td><td>摘要預設收或不收</td><td><strong>預設收、可退訂</strong>(與公告寄信一致)</td><td>預設不收、要自己打開</td></tr><tr><td>④</td><td>管理員通知受不受 CB / HY 限制</td><td><strong>不受限</strong></td><td>受限</td></tr></tbody></table></div>
+<hr>
+<h2>版本歷史</h2>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.0</td><td>2026-12-09</td><td>Benny</td><td>初版(待核可;<strong>Q-20261209-1344-2</strong>、<strong>Q-20261209-1344-3</strong>)</td></tr></tbody></table></div>
+</body>
+</html>
