@@ -473,6 +473,33 @@ def person_labels(session: Session, subs) -> dict[str, str]:
     return out
 
 
+def display_names(name_zh: str | None, name: str | None) -> str:
+    """「中文名 English」(T51);兩者相同只印一次、都沒有回空字串。
+
+    ⚠ 與 `app/templating.py::account_label` 的姓名部分同一個規則(那裡是「帳號 · 姓名」整串)。
+    """
+    names = [n for n in (strip_invisible(name_zh).strip(), strip_invisible(name).strip()) if n]
+    if len(names) == 2 and names[0] == names[1]:
+        names = names[:1]
+    return " ".join(names)
+
+
+def person_heading(session: Session, sub: str) -> dict:
+    """對話標題的兩行(T51,Q-20261209-1614):`{"name": 大標, "account": 第二行}`。
+
+    回傳: 有姓名 → 大標 = 「中文名 English」、第二行 = 帳號;沒有姓名 → 大標 = 帳號、第二行空;
+          名冊查不到或帳號空白 → 大標 = `sub`、第二行空(與 `person_labels` 同一條規則)
+    🔴 帳號**仍然顯示**(計畫書 §3.3「帳號永遠並列」:同名同姓、姓名可自改,靠帳號分),只是換到第二行。
+    🔴 值一律剔除不可見字元(同 `person_labels`)。
+    """
+    p = session.get(DirectoryPerson, sub) if sub else None
+    username = strip_invisible(p.username).strip() if p is not None else ""
+    if not username:
+        return {"name": sub, "account": ""}
+    name = display_names(p.name_zh, p.name)
+    return {"name": name, "account": username} if name else {"name": username, "account": ""}
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # T16b:自動授 `sender`(五條件 (1)(2)(5))與找人
 # ═══════════════════════════════════════════════════════════════════════
@@ -625,5 +652,6 @@ def find_people(session: Session, *, sender_sub: str, query: str) -> tuple[list[
         "name_zh": strip_invisible(p.name_zh),
         "name": strip_invisible(p.name),
         "org": strip_invisible(p.org_label),
+        "display_name": display_names(p.name_zh, p.name),   # T51:「其他人」第一行
     } for p in rows[:FIND_LIMIT]]
     return people, len(rows) > FIND_LIMIT

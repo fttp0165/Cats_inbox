@@ -151,3 +151,56 @@ def test_dock_compose_still_works(app_client, db_session):
     assert http.get("/inbox/dock/new").status_code == 200
     found = http.post("/inbox/dock/new", data={"csrf_token": tok, "q": "u-peer"}).text
     assert f'value="{PEER}"' in found
+
+
+# ═══════════════════════════════════════════════════════════════════
+# T51(Q-20261209-1614):姓名在上、帳號在第二行
+# ═══════════════════════════════════════════════════════════════════
+def _named(db_session, sub, name_zh, name, org=None):
+    from app.models import DirectoryPerson
+
+    p = db_session.get(DirectoryPerson, sub)
+    p.name_zh, p.name, p.org_label = name_zh, name, org
+    db_session.commit()
+
+
+def _head(html: str) -> str:
+    m = re.search(r'<header class="page-head chat-head">.*?</header>', html, re.S)
+    return m.group(0) if m else ""
+
+
+def test_people_row_name_first_account_and_org_second_t51(app_client, db_session):
+    http, tok = _ready(app_client, db_session)
+    _named(db_session, PEER, "林小明", "Ming Lin", "竹北 CB / 工程部")
+    row = re.search(r'<a class="thread-row person-row".*?</a>', _search(http, tok, "u-peer").text, re.S).group(0)
+    first = re.search(r'<span class="thread-peer">(.*?)</span>', row, re.S).group(1).strip()
+    second = re.search(r'<span class="thread-preview">(.*?)</span>', row, re.S).group(1).strip()
+    assert first == "林小明 Ming Lin", first
+    assert "u-peer" in second and "竹北 CB / 工程部" in second, second
+    assert "u-peer" not in first, "帳號移到第二行"
+
+
+def test_people_row_without_name_shows_account_first_t51(app_client, db_session):
+    http, tok = _ready(app_client, db_session)
+    row = re.search(r'<a class="thread-row person-row".*?</a>', _search(http, tok, "u-peer").text, re.S).group(0)
+    first = re.search(r'<span class="thread-peer">(.*?)</span>', row, re.S).group(1).strip()
+    assert first == "u-peer", first
+
+
+def test_conversation_heads_name_then_account_t51(app_client, db_session):
+    http, tok = _ready(app_client, db_session)
+    _named(db_session, PEER, "林小明", "Ming Lin")
+    head = _head(http.get(f"/inbox/t/to/{PEER}").text)
+    assert re.search(r'<h1 class="page-title chat-peer">\s*林小明 Ming Lin\s*</h1>', head), head
+    assert re.search(r'<p class="chat-account">\s*u-peer\s*</p>', head), head
+    tid = _seed_thread(db_session, PEER, SELF_SUB)
+    head = _head(http.get(f"/inbox/t/{tid}").text)
+    assert re.search(r'<h1 class="page-title chat-peer">\s*林小明 Ming Lin\s*</h1>', head), head
+    assert re.search(r'<p class="chat-account">\s*u-peer\s*</p>', head), head
+
+
+def test_conversation_head_without_name_has_no_second_line_t51(app_client, db_session):
+    http, _tok = _ready(app_client, db_session)
+    head = _head(http.get(f"/inbox/t/to/{PEER}").text)
+    assert re.search(r'<h1 class="page-title chat-peer">\s*u-peer\s*</h1>', head), head
+    assert "chat-account" not in head

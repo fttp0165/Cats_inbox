@@ -17,7 +17,10 @@
       <header class="page-head chat-head">
         <div>
           <p class="page-crumb chat-back"><a href="{{ list_href }}">{{ icons.icon("arrow", 14) }}所有對話</a></p>
-          <h1 class="page-title chat-peer">{{ peer }}</h1>
+          {# T51(Q-20261209-1614):大標是姓名,帳號在第二行(沒有姓名時大標就是帳號、沒有第二行)。
+             窗(dock/thread.html)沿用 `peer` 一整行。 #}
+          <h1 class="page-title chat-peer">{{ heading.name if heading else peer }}</h1>
+          {% if heading and heading.account %}<p class="chat-account">{{ heading.account }}</p>{% endif %}
         </div>
         <div class="head-actions">
           <form method="post" action="{{ base_path }}/t/{{ thread_id }}/hide">

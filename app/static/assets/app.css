@@ -480,3 +480,6 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .find-people { margin-top: .75rem; }
 .find-people-title { font-size: .8rem; font-weight: 600; color: var(--muted); margin: .25rem 0 .4rem; letter-spacing: .02em; }
 .chat-empty-new { flex: 1 1 auto; }
+/* T51:「其他人」沒有時間欄 —— 兩行都跨到最後一欄,部門不再跟姓名搶寬度;對話標題下的帳號 */
+.chat-side .person-row .thread-peer, .chat-side .person-row .thread-preview { grid-column: 2 / -1; }
+.chat-account { margin: .1rem 0 0; color: var(--ink-soft); font-size: .9rem; }

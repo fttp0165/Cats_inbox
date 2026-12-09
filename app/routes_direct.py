@@ -290,6 +290,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 thread, msgs = direct.open_thread(s, thread_id=thread_id, sub=sub)
                 peer = direct.peer_of(s, thread=thread, sub=sub)
                 label = direct.person_labels(s, {peer}).get(peer) or peer
+                heading = direct.person_heading(s, peer)      # T51:標題姓名在上、帳號在第二行
                 # reader 沒有 send_message:兩者皆 False(不顯示表單,也不說「對方收不到」—— 那不是原因)
                 may_send = has_capability(roles, CAP_SEND_MESSAGE)
                 receivable = may_send and direct.can_receive(s, sender_sub=sub, recipient_sub=peer)
@@ -311,7 +312,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 side["feed_seconds"] = FEED_REFRESH_SECONDS
                 # 🔴 只有這一頁開 `frame-src 'self'`(`app/main.py` 的 CSP middleware 讀這個標記)
                 request.state.csp_frame_src = "'self'"
-            return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label,
+            return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label, heading=heading,
                            messages=items, show_reply_form=receivable,
                            peer_unavailable=may_send and not receivable,
                            limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX,
@@ -367,9 +368,10 @@ def build_direct_router(*, settings) -> APIRouter:
             if not direct.can_receive(s, sender_sub=sub, recipient_sub=peer_sub):
                 raise NotFound("找不到這個人")
             label = direct.person_labels(s, {peer_sub}).get(peer_sub) or peer_sub
+            heading = direct.person_heading(s, peer_sub)      # T51
             totals = _unread_totals(s, sub)
             rows = _thread_rows(s, sub)
-        return _render(request, roles, FULL, "thread_new.html", peer=label, peer_sub=peer_sub,
+        return _render(request, roles, FULL, "thread_new.html", peer=label, peer_sub=peer_sub, heading=heading,
                        threads=rows, notify_count=totals["notify"], query="", current_id="",
                        body_max=direct.BODY_MAX)
 

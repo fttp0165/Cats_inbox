@@ -28,8 +28,10 @@
       <li>
         <a class="thread-row person-row" href="{{ base_path }}/t/to/{{ p.sub }}">
           <span class="thread-avatar" aria-hidden="true">{{ (p.name_zh or p.name or p.username)[:1]|upper }}</span>
-          <span class="thread-peer">{{ p.username }}{% if p.name_zh or p.name %} · {{ p.name_zh }} {{ p.name }}{% endif %}</span>
-          <span class="thread-preview">{{ p.org or '' }}</span>
+          {# T51:第一行姓名(沒有就帳號),第二行帳號 · 部門 —— 帳號永遠看得到(計畫書 §3.3) #}
+          {% set names = p.display_name %}
+          <span class="thread-peer">{{ names or p.username }}</span>
+          <span class="thread-preview">{% if names %}{{ p.username }}{% if p.org %} · {% endif %}{% endif %}{{ p.org or '' }}</span>
         </a>
       </li>
       {% endfor %}

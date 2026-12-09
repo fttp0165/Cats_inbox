@@ -262,9 +262,14 @@ def test_t50_sidebar_search_finds_people_and_opens_empty_conversation(live, brow
 
     from app.repo import grant_role
 
+    from app.models import DirectoryPerson
+
     origin, authz = live
     _people(db_session)
     grant_role(db_session, ME, "sender", granted_by="test")
+    # T51:有中文 / 英文名與部門的人 —— 驗「姓名在上、帳號在第二行」不被截斷
+    p = db_session.get(DirectoryPerson, PEER)
+    p.name_zh, p.name, p.org_label = "林小明", "Ming Lin", "竹北 CB / 工程部 / PM"
     db_session.commit()
     authz.logged_in = True
     ctx = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -281,12 +286,16 @@ def test_t50_sidebar_search_finds_people_and_opens_empty_conversation(live, brow
         page.click("form.chat-search button[type=submit]")
     people = page.locator("section.find-people a.person-row")
     assert people.count() == 1 and "u-peer" in people.first.inner_text()
+    peer_line = people.first.locator(".thread-peer")
+    assert peer_line.inner_text().strip() == "林小明 Ming Lin"
+    assert peer_line.evaluate("e => e.scrollWidth <= e.clientWidth"), "T51:姓名被截斷"
     shots = os.environ.get("T50_SHOT_DIR")
     if shots:
         page.screenshot(path=os.path.join(shots, "t50_search.png"))
     people.first.click()
     page.wait_for_url(f"**/inbox/t/to/{PEER}")
-    assert page.locator("section.chat-main h1").inner_text().startswith("u-peer")
+    assert page.locator("section.chat-main h1").inner_text().strip() == "林小明 Ming Lin"
+    assert page.locator("section.chat-main p.chat-account").inner_text().strip() == "u-peer"
     if shots:
         page.screenshot(path=os.path.join(shots, "t50_empty_conversation.png"))
     page.fill("section.chat-main textarea[name=body]", "第一則")
