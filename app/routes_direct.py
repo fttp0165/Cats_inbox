@@ -155,6 +155,22 @@ def _match(rows: list[dict], query: str) -> list[dict]:
     return [r for r in rows if q in r["peer"].casefold()]
 
 
+def _read_mid(msgs, sub: str) -> str:
+    """T52:回傳要標「已讀」的那一則 id;沒有就回空字串。
+
+    參數: msgs — 這一頁的訊息(舊 → 新);sub — 看頁面的人
+    規則(憲法 A.1 v1.21):只看**整頁最後一則** —— 它是我送的、且 `read_at` 有值才標。
+    為什麼只標最後一則:`open_thread` 一次把整串標已讀,最後一則讀了前面就都讀了,每則都標只是重複。
+    最後一則是對方的 → 不標(對方回了,當然讀過)。
+    🔴 `read_at` 只有**收件人**開啟對話時才寫(`direct.open_thread` 只標 `recipient_sub == 開的人`),
+       所以我自己開頁面永遠不會讓自己的訊息變「已讀」。
+    """
+    if not msgs:
+        return ""
+    last = msgs[-1]
+    return str(last.id) if last.sender_sub == sub and last.read_at is not None else ""
+
+
 def build_direct_router(*, settings) -> APIRouter:
     """建立 `/t/…`(完整頁)與 `/dock/…`(浮動窗)的路由。
 
@@ -297,6 +313,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 tid = str(thread.id)
                 items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
                           "created_at": m.created_at} for m in msgs]
+                read_mid = _read_mid(msgs, sub)           # T52:我最後一則被對方讀了 → 標「已讀」
                 # T36:完整頁的左欄。在 `open_thread` **之後**查 —— 這一串剛標已讀,左欄不該還顯示未讀數。
                 #      窗不查(沒有左欄),少兩次查詢。
                 side = {}
@@ -313,7 +330,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 # 🔴 只有這一頁開 `frame-src 'self'`(`app/main.py` 的 CSP middleware 讀這個標記)
                 request.state.csp_frame_src = "'self'"
             return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label, heading=heading,
-                           messages=items, show_reply_form=receivable,
+                           messages=items, read_mid=read_mid, show_reply_form=receivable,
                            peer_unavailable=may_send and not receivable,
                            limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX,
                            current_id=tid, query="", **side)
@@ -413,6 +430,7 @@ def build_direct_router(*, settings) -> APIRouter:
             tid = str(thread.id)
             items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
                       "created_at": m.created_at} for m in msgs]
+            read_mid = _read_mid(msgs, sub)               # T52:我最後一則被對方讀了 → 標「已讀」
         newest = items[-1]["id"] if items else ""
         start = _feed_since(since, now)
         feed_url = f"{base}{DOCK.thread_prefix}{tid}/feed"
@@ -430,7 +448,7 @@ def build_direct_router(*, settings) -> APIRouter:
             refresh = (f"0;url={_at(start)}#latest" if seen != newest
                        else f"{FEED_REFRESH_SECONDS};url={_at(start)}")
         return _render(request, roles, DOCK, "dock/feed.html", thread_id=tid, peer=label,
-                       messages=items, limit=direct.CONVERSATION_LIMIT, state=state, refresh=refresh,
+                       messages=items, read_mid=read_mid, limit=direct.CONVERSATION_LIMIT, state=state, refresh=refresh,
                        refresh_seconds=FEED_REFRESH_SECONDS,
                        pause_href=(_at(start, pause=True) + "#latest") if start is not None else "",
                        # 「繼續」以按下去的當下重新計時:按下去就是一個操作

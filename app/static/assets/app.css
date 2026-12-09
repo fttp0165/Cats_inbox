@@ -365,6 +365,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .bubble-meta { display: flex; gap: .6rem; font-size: .78rem; color: var(--muted); margin-bottom: .2rem; }
 .bubble-who { font-weight: 600; color: var(--ink-soft); }
 .bubble-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* T52:我最後一則被對方讀了。放在泡泡裡、靠右、灰色小字(不搶內文)。 */
+.bubble-read { margin: .2rem 0 0; font-size: .72rem; color: var(--muted); text-align: right; }
 .conversation-refresh { margin: .75rem 0; }
 .reply-form { margin-top: .5rem; }
 
