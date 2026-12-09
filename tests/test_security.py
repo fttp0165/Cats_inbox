@@ -550,6 +550,23 @@ def test_static_assets_are_not_forced_to_no_store(app_client):
     assert "no-store" not in _cache_control(r), _cache_control(r)
 
 
+@pytest.mark.parametrize("path", ["/inbox/assets/app.css", "/inbox/assets/dock.css"])
+def test_static_assets_must_revalidate_t47(app_client, path):
+    """T47(Q-20261209-1430-b):靜態檔 `no-cache` —— 可以存,但每次用前回伺服器問(沒變就 304)。
+
+    🔴 沒有 Cache-Control 時瀏覽器自行推算快取期、期間內不問:換上 `v0.3.4` 後入口首頁沿用舊 `dock.css`,
+       而 `dock.css` 是 portal.js 動態插入的,Ctrl+F5 也不會重抓(D15 遺留 2)。
+    """
+    http, _ = app_client
+    r = http.get(path)
+    assert r.status_code == 200
+    assert _cache_control(r) == "no-cache", _cache_control(r)
+    etag = r.headers.get("etag")
+    assert etag, "沒有 ETag 就無從 304"
+    again = http.get(path, headers={"if-none-match": etag})
+    assert again.status_code == 304, again.status_code
+
+
 def test_openapi_export_is_in_sync(app_client):
     """repo 內的 `docs/api/openapi.json` 必須等於程式現在產生的 schema(T23)。
 

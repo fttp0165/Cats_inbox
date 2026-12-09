@@ -275,6 +275,13 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
                 and not path.startswith(f"{settings.base_path}/assets/")
                 and "cache-control" not in response.headers):
             response.headers["Cache-Control"] = "no-store"
+        # T47(Q-20261209-1430-b):靜態檔 `no-cache` —— 可以存,但每次用之前帶 ETag 回來問(沒變就 304)。
+        #   🔴 根因(D15 遺留 2):不送 Cache-Control 時瀏覽器依 Last-Modified **自行推算**快取期,期間內完全不問;
+        #      換上 v0.3.4 後入口首頁沿用舊 `dock.css`,而它是 portal.js 動態插入的,Ctrl+F5 也不重抓。
+        #   ⚠ 不是 no-store(T23 的反向測試):CSS 不含任何人的資料,存著沒問題,問題只在「不問就用」。
+        elif (path.startswith(f"{settings.base_path}/assets/")
+                and "cache-control" not in response.headers):
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     # ── 靜態資源(T08)────────────────────────────────────────────────
