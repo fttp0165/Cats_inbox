@@ -301,8 +301,10 @@ def test_full_pages_never_silent_login(app_client):
 # 驗收 11:徽章
 # ═══════════════════════════════════════════════════════════════════
 def _badge_number(html: str) -> str:
-    m = re.search(r'class="badge-num"[^>]*>([^<]*)<', html)
-    return (m.group(1).strip() if m else "")
+    """徽章的未讀數。T41(Q-20261209-1151)起畫面上不再顯示數字(只有紅點),
+    數字改放在圖示的 `data-count`;0 一律回 ""(與原本「留白」同義,下面兩支測試的意圖不變)。"""
+    m = re.search(r'class="dock-icon"[^>]*data-count="(\d+)"', html)
+    return m.group(1) if m and m.group(1) != "0" else ""
 
 
 def test_badge_counts_system_direct_and_unread_announcements(app_client, db_session):

@@ -456,13 +456,13 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .dock-error { text-align: center; padding: 1.25rem .5rem; }
 .dock-error-title { font-weight: 600; display: inline-flex; gap: .35rem; align-items: center; }
 .dock-error-code { margin: .9rem 0 0; font-size: .75rem; color: var(--muted); }
-/* 徽章頁:透明背景,只有一個數字(嵌入端 iframe 約 20px 高) */
-.dock-badge-body { background: transparent; overflow: hidden; }
-.badge-num {
-  display: inline-block; min-width: 1.25rem; padding: 0 .35rem; border-radius: 999px;
-  background: var(--red); color: #fff; font: 600 12px/18px system-ui, sans-serif; text-align: center;
-}
-.badge-num:empty { display: none; }
+/* 徽章頁:透明背景,只有一個 56×56 的圓形圖示(T41;原為一個數字)。
+   ⚠ 紅點畫在圓的右上角、超出圓但不超出 56×56 的方框,所以不必放大 iframe。 */
+.dock-badge-body { background: transparent; overflow: hidden; margin: 0; }
+.dock-icon { display: block; width: 56px; height: 56px; }
+/* 🔴 根元素也要透明(T41 實測):第 29 行 `html { background: var(--bg) }` 會把整個 iframe 塗成灰底方塊 ——
+   有圖示時圓外露出灰色四角,待開通留白時更把底下那顆鈕整個蓋掉(看不到「訊息」兩個字)。 */
+:root:has(> body.dock-badge-body) { background: transparent; }
 
 @media (max-width: 575.98px) {
   .app-main { padding-top: 1.25rem; }

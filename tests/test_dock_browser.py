@@ -215,8 +215,10 @@ def test_logged_in_badge_counts_panel_lists_and_reply_stays_in_dock(live, browse
     authz.logged_in = True
     page.goto(f"{origin}/host.html")
     badge = _wait_frame(page, BADGE, "/inbox/dock/badge")
-    badge.wait_for_selector(".badge-num")
-    assert badge.inner_text(".badge-num").strip() == "2", "系統 1 + 私訊 1"
+    # T41:圖示不顯示數字(紅點),未讀數在 data-count
+    badge.wait_for_selector("svg.dock-icon")
+    assert badge.get_attribute("svg.dock-icon", "data-count") == "2", "系統 1 + 私訊 1"
+    assert badge.get_attribute("svg.dock-icon", "data-state") == "unread"
     assert len(authz.calls) == 1 and authz.calls[0].get("prompt") == "none"
 
     page.click("details.inbox-dock > summary")

@@ -1,7 +1,24 @@
-{# 徽章(T16c;計畫書 §3.4 ④):嵌在各 App 膠囊上的小 iframe,只有一個數字或留白。
-   🔴 不顯示任何文字訊息(錯誤、請登入都不顯示)—— 這個框只有 20px 高;未登入、待開通一律留白。
-   ⚠ 嵌入端以 `aria-hidden="true"` + `tabindex="-1"` 對讀屏軟體隱藏它;數字在面板標題再讀一次。 #}
+{# 徽章(T16c;計畫書 §3.4 ④)→ **T41 起是整顆浮動訊息鈕的圖示**(Q-20261209-1151,Benny 給的規格與參考圖):
+     無未讀 = 深藍底(#1e3a8a)、白色對話泡泡、無提示點;
+     有未讀 = 紫羅蘭底(#7636ea,取自參考圖)、同一個泡泡、右上角白框紅點。
+   🔴 圖示畫在這裡而不是主頁面的 CSS:未讀狀態只有這一頁知道,嵌入片段零 JS、一字不改(對齊指南 §8.1)。
+   🔴 不顯示數字(參考圖只有紅點)、不顯示任何文字;數字只放在 `data-count`(給測試與除錯)。
+      未讀數在窗的標題列照舊寫「N 則未讀」。
+   ⚠ 待開通 / 未登入 → 留白(透明):主頁面那顆深藍圓露出「訊息」兩個字(dock.css 的後備)。
+   ⚠ 零 script 標籤、零 style 屬性(嚴格 CSP);顏色用 SVG 的 fill / stroke 屬性。
+   ⚠ 嵌入端以 `aria-hidden="true"` + `tabindex="-1"` 對讀屏軟體隱藏它;鈕本身的 aria-label 是「站內信」。 #}
 {% extends "layout/dock.html" %}
 {% block title %}未讀數{% endblock %}
 {% block body_class %}dock-badge-body{% endblock %}
-{% block body %}<span class="badge-num">{% if count %}{{ count if count < 100 else '99+' }}{% endif %}</span>{% endblock %}
+{% block body %}{% if show_icon %}{% set unread = count and count > 0 %}{% set bg = '#7636ea' if unread else '#1e3a8a' %}
+<svg class="dock-icon" viewBox="0 0 56 56" width="56" height="56" aria-hidden="true" focusable="false"
+     data-state="{{ 'unread' if unread else 'read' }}" data-count="{{ count or 0 }}">
+  <circle cx="28" cy="28" r="28" fill="{{ bg }}"/>
+  <g class="dock-icon-bubble">
+    <path d="M20 16h16a6 6 0 0 1 6 6v8a6 6 0 0 1-6 6H26.5l-6.2 5.3a.9.9 0 0 1-1.45-.88L19.9 35.9A6 6 0 0 1 14 30v-8a6 6 0 0 1 6-6z" fill="#ffffff"/>
+    <circle cx="22" cy="26" r="2.3" fill="{{ bg }}"/>
+    <circle cx="28" cy="26" r="2.3" fill="{{ bg }}"/>
+    <circle cx="34" cy="26" r="2.3" fill="{{ bg }}"/>
+  </g>{% if unread %}
+  <circle class="dock-icon-dot" cx="45.5" cy="10.5" r="6" fill="#ef4444" stroke="#ffffff" stroke-width="2.5"/>{% endif %}
+</svg>{% endif %}{% endblock %}

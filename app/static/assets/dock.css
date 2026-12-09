@@ -20,19 +20,28 @@
   color: #1b2430;
 }
 
+/* T41(Q-20261209-1151):膠囊 → 56px 圓。圓裡的圖示(深藍 / 紫羅蘭 + 紅點)畫在徽章 iframe 裡,
+ *   因為未讀狀態只有那一頁知道(片段零 JS、一字不改)。
+ * 這裡的深藍底與白字是**後備**:徽章留白(待開通、靜默登入失敗後的安靜期)時 iframe 透明,
+ *   露出片段裡的「訊息」兩個字 —— 鈕不會變成一個看不見的東西。
+ *   那兩個字置中在圓裡、被 iframe 蓋住;讀屏軟體讀 aria-label「站內信」。 */
 .inbox-dock > summary {
   list-style: none;
-  display: inline-flex;
+  position: relative;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   margin-left: auto;
-  width: max-content;
-  padding: 9px 14px;
-  border-radius: 999px;
-  background: #1f5fbf;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border-radius: 50%;
+  background: #1e3a8a;
   color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 2px 4px rgba(16, 24, 40, .10), 0 8px 24px rgba(16, 24, 40, .16);
+  box-shadow: 0 2px 4px rgba(16, 24, 40, .10), 0 8px 24px rgba(16, 24, 40, .20);
   user-select: none;
 }
 
@@ -40,19 +49,26 @@
   display: none;
 }
 
+.inbox-dock > summary:hover {
+  filter: brightness(1.08);
+}
+
 .inbox-dock > summary:focus-visible {
   outline: 3px solid #f2b705;
   outline-offset: 2px;
 }
 
-/* 徽章:只是看的。點它等於點膠囊(pointer-events:none),鍵盤也不會停在它上面(嵌入片段 tabindex=-1) */
+/* 徽章 = 圓裡的圖示(T41)。🔴 不加 border-radius:紅點在方框右上角、超出圓,圓角會把它切掉。
+ * 只是看的。點它等於點膠囊(pointer-events:none),鍵盤也不會停在它上面(嵌入片段 tabindex=-1) */
 .inbox-dock-badge {
-  width: 36px;
-  height: 18px;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 56px;
+  height: 56px;
   border: 0;
   background: transparent;
   pointer-events: none;
-  vertical-align: middle;
 }
 
 .inbox-dock-panel {
