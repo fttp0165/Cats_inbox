@@ -487,3 +487,15 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 /* T51:「其他人」沒有時間欄 —— 兩行都跨到最後一欄,部門不再跟姓名搶寬度;對話標題下的帳號 */
 .chat-side .person-row .thread-peer, .chat-side .person-row .thread-preview { grid-column: 2 / -1; }
 .chat-account { margin: .1rem 0 0; color: var(--ink-soft); font-size: .9rem; }
+
+/* ── T53:最近活動燈(Q-20261209-1624-2;憲法 A.1 v1.21)──────────────────────
+   橘色,不用綠:它的意思是「5 分鐘內用過站內信」,不是「現在在線」。
+   放在名字後面;外圈白邊讓它在反白列(淺藍底)上也看得清楚。 */
+.presence-dot {
+  display: inline-block; width: .55rem; height: .55rem; margin-left: .4rem;
+  border-radius: 50%; background: #f59e0b; box-shadow: 0 0 0 2px #fff;
+  vertical-align: middle;
+}
+.page-title .presence-dot { width: .65rem; height: .65rem; }
+/* 列表裡放在名字**前面**:名字太長會被省略號截掉,燈不能跟著被截 */
+.thread-peer .presence-dot { margin: 0 .35rem 0 0; }

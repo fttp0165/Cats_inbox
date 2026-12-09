@@ -79,6 +79,9 @@ class AppUser(Base):
         DateTime(timezone=True), nullable=False, default=_utcnow
     )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # T53(`0007`):最後一次登入中的請求(`app/deps.py::current_identity`,60 秒內只寫一次)。
+    #   只用來亮「5 分鐘內用過站內信」的橘燈;🔴 不進 log、不當授權依據(憲法 A.1 v1.21)。
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     roles: Mapped[list["UserRole"]] = relationship(
         back_populates="user", cascade="all, delete-orphan", lazy="selectin"

@@ -801,7 +801,8 @@ def test_0006_downgrade_aborts_without_changes_when_rows_exist(alembic_cfg, pg_e
     from alembic import command
     from sqlalchemy import text
 
-    command.upgrade(alembic_cfg, "head")
+    # T53 起 head 是 0007:這支測的是 0006 的降版中止,升到 0006 為止(否則先降 0007 再中止,整串回滾後停在 0007)
+    command.upgrade(alembic_cfg, "0006")
     with pg_engine.begin() as conn:
         if table == "email_optout":
             conn.execute(text("INSERT INTO email_optout (sub, created_at) VALUES (:s, now())"), {"s": _A})

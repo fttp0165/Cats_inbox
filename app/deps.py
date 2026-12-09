@@ -121,8 +121,31 @@ def current_identity(request: Request) -> tuple[str, list[str]]:
             raise OidcError(401, "not_authenticated", "本地查無此身分")
         # 在 session 關閉前取值(關閉後 ORM 物件可能已失效)
         sub, roles = user.sub, user.active_roles()
+        _touch_last_seen(user, request.app.state.clock())
     # T34:讓共用版面的 context processor 知道這個人有哪些能力(更新說明只列他用得到的條目)。
     #   與 T08e 放 `request.state.session` 同一個做法:集中在這裡,新頁面自動拿到,
     #   不靠每個 router 記得多傳一個參數。⚠ 只供**顯示**用;授權判定仍一律走 `require_capability`。
     request.state.roles = roles
     return sub, roles
+
+# T53:最近活動燈的節流 —— 同一人 60 秒內只寫一次 `last_seen_at`。
+#   為什麼節流:徽章在各 App 每次換頁都載一次、對話區每 5 秒重新載入,不節流就是每個請求一次 UPDATE。
+#   60 秒對「5 分鐘內有沒有動作」的判定沒有影響(最多晚 1 分鐘亮、早 1 分鐘熄)。
+LAST_SEEN_THROTTLE_SECONDS = 60
+
+
+def _touch_last_seen(user, now_epoch: float) -> None:
+    """距上次記錄滿 60 秒才把 `user.last_seen_at` 設為現在(在呼叫端的交易裡,`session_scope` 結束時寫入)。
+
+    參數: user — 這次請求的 `AppUser`(已在交易中);now_epoch — `app.state.clock()`(測試可推進)
+    副作用: 可能 UPDATE 一欄 `app_user.last_seen_at`
+    🔴 不寫 log:這是行為資料,而且每人每分鐘一筆(憲法 A.1 v1.21「這個時間不進 log」)。
+    """
+    from datetime import datetime, timezone
+
+    now = datetime.fromtimestamp(now_epoch, tz=timezone.utc)
+    last = user.last_seen_at
+    if last is not None and last.tzinfo is None:          # SQLite 測試庫回傳的是 naive(UTC)
+        last = last.replace(tzinfo=timezone.utc)
+    if last is None or (now - last).total_seconds() >= LAST_SEEN_THROTTLE_SECONDS:
+        user.last_seen_at = now

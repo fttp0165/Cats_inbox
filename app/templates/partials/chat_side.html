@@ -30,7 +30,7 @@
           <span class="thread-avatar" aria-hidden="true">{{ (p.name_zh or p.name or p.username)[:1]|upper }}</span>
           {# T51:第一行姓名(沒有就帳號),第二行帳號 · 部門 —— 帳號永遠看得到(計畫書 §3.3) #}
           {% set names = p.display_name %}
-          <span class="thread-peer">{{ names or p.username }}</span>
+          <span class="thread-peer">{% if p.sub in (active_subs or ()) %}<span class="presence-dot" title="5 分鐘內用過站內信" aria-label="5 分鐘內用過站內信"></span>{% endif %}{{ names or p.username }}</span>
           <span class="thread-preview">{% if names %}{{ p.username }}{% if p.org %} · {% endif %}{% endif %}{{ p.org or '' }}</span>
         </a>
       </li>

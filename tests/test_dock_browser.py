@@ -372,3 +372,46 @@ def test_t54_enter_sends_shift_enter_breaks_line_and_ime_does_not_send(live, bro
     assert db_session.scalar(select(Message.id).where(Message.body == "第二則")) is not None
     assert not [e for e in errors if "Content Security Policy" in e], f"CSP 擋了東西:{errors}"
     ctx.close()
+
+
+def test_t53_presence_dot_is_orange_and_visible(live, browser, db_session, clock):
+    """T53(Q-20261209-1624-2):對方 5 分鐘內有活動 → 對話標題與左欄名字旁一顆**橘**點,看得到、沒被截掉。
+
+    Chromium 1280px;設了 `T53_SHOT_DIR` 就存截圖給人看。
+    """
+    import os
+    from datetime import datetime, timezone
+
+    from app.models import AppUser, DirectoryPerson
+    from app.repo import grant_role
+    from tests.test_direct import _seed_thread
+
+    origin, authz = live
+    _people(db_session)
+    grant_role(db_session, ME, "sender", granted_by="test")
+    p = db_session.get(DirectoryPerson, PEER)
+    p.name_zh, p.name = "林小明", "Ming Lin"
+    u = db_session.get(AppUser, PEER) or AppUser(sub=PEER)
+    u.last_seen_at = datetime.fromtimestamp(clock() - 60, tz=timezone.utc)
+    db_session.add(u)
+    db_session.commit()
+    tid = _seed_thread(db_session, ME, PEER)
+    authz.logged_in = True
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = ctx.new_page()
+    page.goto(f"{origin}/inbox/oidc/login")
+    page.goto(f"{origin}/inbox/t/{tid}")
+    if page.locator("dialog.whats-new[open]").count():
+        with page.expect_navigation():
+            page.click("dialog.whats-new form.whats-new-actions button[type=submit]")
+        page.goto(f"{origin}/inbox/t/{tid}")
+    for sel in ("section.chat-main h1 .presence-dot", "aside.chat-side a.thread-row .presence-dot"):
+        dot = page.locator(sel)
+        assert dot.count() == 1, sel
+        assert dot.evaluate("e => getComputedStyle(e).backgroundColor") == "rgb(245, 158, 11)", "橘色,不是綠色"
+        box = dot.bounding_box()
+        assert box and box["width"] >= 8, f"{sel} 看不到"
+    shots = os.environ.get("T53_SHOT_DIR")
+    if shots:
+        page.screenshot(path=os.path.join(shots, "t53_presence.png"))
+    ctx.close()

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     CATEGORY_DIRECT,
     THREAD_KIND_DIRECT,
+    AppUser,
     DirectoryPerson,
     Message,
     Thread,
@@ -471,6 +472,25 @@ def person_labels(session: Session, subs) -> dict[str, str]:
         out[p.sub] = account_label(username, strip_invisible(p.name_zh) or None,
                                    strip_invisible(p.name) or None, p.sub)
     return out
+
+
+ACTIVE_WINDOW_SECONDS = 300      # T53:5 分鐘內有請求 → 亮燈(憲法 A.1 v1.21)
+
+
+def recently_active(session: Session, subs, now_epoch: float) -> set[str]:
+    """T53:回傳 `subs` 裡 5 分鐘內用過站內信的人(依 `app_user.last_seen_at`)。
+
+    參數: subs — 要判定的 sub(對話對象、「其他人」);now_epoch — `app.state.clock()`
+    回傳: set[str](要亮橘燈的 sub)
+    副作用: 無(只讀)
+    🔴 這是「最近有動作」,不是「現在在線」:沒有輪詢、沒有離線事件;燈最多晚 1 分鐘亮(寫入節流)。
+    """
+    wanted = {x for x in subs if x}
+    if not wanted:
+        return set()
+    since = datetime.fromtimestamp(now_epoch - ACTIVE_WINDOW_SECONDS, tz=timezone.utc)
+    return set(session.scalars(
+        select(AppUser.sub).where(AppUser.sub.in_(wanted), AppUser.last_seen_at >= since)))
 
 
 def display_names(name_zh: str | None, name: str | None) -> str:

@@ -23,7 +23,8 @@
         {% set current = full and t.id == current_id %}
         <a class="thread-row{{ ' is-unread' if t.unread else '' }}{{ ' is-current' if current else '' }}" href="{{ thread_href }}{{ t.id }}" data-unread="{{ t.unread }}"{% if current %} aria-current="page"{% endif %}>
           {% if full %}<span class="thread-avatar" aria-hidden="true">{{ t.initial }}</span>{% endif %}
-          <span class="thread-peer">{{ t.peer }}</span>
+          {# T53:橘燈只在完整頁(窗的輸出一個字不變) #}
+          <span class="thread-peer">{% if full and t.other_sub in (active_subs or ()) %}<span class="presence-dot" title="5 分鐘內用過站內信" aria-label="5 分鐘內用過站內信"></span>{% endif %}{{ t.peer }}</span>
           <span class="thread-time">{{ t.last_at|chat_time if full else t.last_at|taipei }}</span>
           <span class="thread-preview">{% if t.preview_mine %}你:{% endif %}{{ t.preview }}</span>
           {% if t.unread %}<span class="pill pill-brand thread-unread">{{ t.unread }}</span>{% endif %}

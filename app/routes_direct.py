@@ -288,7 +288,10 @@ def build_direct_router(*, settings) -> APIRouter:
             with session_scope() as s:
                 threads = _thread_rows(s, sub)
                 totals = _unread_totals(s, sub)
-            return _render(request, roles, mode, mode.tpl_list, threads=threads, query="",
+                # T53:只有完整頁亮燈(窗的列表輸出不變),窗不多查這一次
+                active = (direct.recently_active(s, {t["other_sub"] for t in threads}, request.app.state.clock())
+                          if mode.name == "full" else set())
+            return _render(request, roles, mode, mode.tpl_list, threads=threads, query="", active_subs=active,
                            notify_count=totals["notify"], unread_total=totals["total"])
 
         @router.get(mode.thread_prefix + "{thread_id}", include_in_schema=False, response_class=HTMLResponse)
@@ -319,7 +322,11 @@ def build_direct_router(*, settings) -> APIRouter:
                 side = {}
                 if mode.name == "full":
                     totals = _unread_totals(s, sub)
-                    side = {"threads": _thread_rows(s, sub), "notify_count": totals["notify"]}
+                    rows = _thread_rows(s, sub)
+                    side = {"threads": rows, "notify_count": totals["notify"],
+                            # T53:對方與左欄各列 5 分鐘內有活動 → 名字旁橘燈(只有完整頁)
+                            "active_subs": direct.recently_active(
+                                s, {peer} | {r["other_sub"] for r in rows}, request.app.state.clock())}
             if mode.name == "full":
                 # T37:對話區是 iframe。`since` = 這次開頁的時間(開頁就是一個操作 → 重新計 15 分鐘);
                 #      `seen` = 最新一則,feed 拿它判斷「有沒有新訊息」。#latest 讓第一次載入停在最底。
@@ -330,6 +337,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 # 🔴 只有這一頁開 `frame-src 'self'`(`app/main.py` 的 CSP middleware 讀這個標記)
                 request.state.csp_frame_src = "'self'"
             return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label, heading=heading,
+                           peer_sub=peer,
                            messages=items, read_mid=read_mid, show_reply_form=receivable,
                            peer_unavailable=may_send and not receivable,
                            limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX,
@@ -388,8 +396,10 @@ def build_direct_router(*, settings) -> APIRouter:
             heading = direct.person_heading(s, peer_sub)      # T51
             totals = _unread_totals(s, sub)
             rows = _thread_rows(s, sub)
+            active = direct.recently_active(s, {peer_sub} | {r["other_sub"] for r in rows},
+                                            request.app.state.clock())          # T53
         return _render(request, roles, FULL, "thread_new.html", peer=label, peer_sub=peer_sub, heading=heading,
-                       threads=rows, notify_count=totals["notify"], query="", current_id="",
+                       threads=rows, active_subs=active, notify_count=totals["notify"], query="", current_id="",
                        body_max=direct.BODY_MAX)
 
     _register(FULL)
@@ -485,9 +495,11 @@ def build_direct_router(*, settings) -> APIRouter:
                 found, _more = direct.find_people(s, sender_sub=sub, query=query)
                 have = {r["other_sub"] for r in rows}
                 people = [p for p in found if p["sub"] not in have]
+            active = direct.recently_active(s, {r["other_sub"] for r in rows} | {p["sub"] for p in people},
+                                            request.app.state.clock())          # T53
         shown = _match(rows, query) if query else rows
         return _render(request, roles, FULL, FULL.tpl_list, threads=shown, query=query, people=people,
-                       notify_count=totals["notify"], unread_total=totals["total"])
+                       active_subs=active, notify_count=totals["notify"], unread_total=totals["total"])
 
     @router.post("/t/{thread_id}/hide", include_in_schema=False)
     def hide(
