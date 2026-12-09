@@ -168,7 +168,8 @@ def build_direct_router(*, settings) -> APIRouter:
             request=request,
             name=name,
             context={
-                **nav_context(roles, active="compose" if name == mode.tpl_new else "threads"),
+                # T40:寫信頁也亮「對話」(導覽列已沒有「寫信」;寫信是對話的一部分)
+                **nav_context(roles, active="threads"),
                 "base_path": settings.base_path,
                 "csrf_token": csrf_token_for(request),
                 "mode": mode.name,

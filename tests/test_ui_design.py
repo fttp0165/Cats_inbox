@@ -103,6 +103,32 @@ def test_nav_hides_admin_and_publish_from_reader(app_client):
     assert 'href="/inbox/announcements/new"' not in html, "🔴 reader 看到了「發布公告」"
 
 
+
+def test_nav_has_one_chat_entry_and_no_compose_t40(app_client_bootstrap, db_session):
+    """T40(Q-20261209-1139):「寫信」併入「對話」—— 導覽列只有「對話」,寫信從對話頁左欄的鈕進去。
+
+    🔴 驗的是「有寫信能力的人」:沒有能力的人本來就看不到寫信(T16b),拿他來驗會永遠是綠的。
+    """
+    from app import repo
+
+    http = _login_full(app_client_bootstrap, db_session)
+    repo.grant_role(db_session, SUB, "sender", granted_by=SUB)
+    db_session.commit()
+
+    def nav_of(path):
+        html = http.get(path).text
+        return html, html.split(NAV_OPEN, 1)[1].split("</nav>", 1)[0]
+
+    html, nav = nav_of("/inbox/t/")
+    assert 'href="/inbox/t/new"' not in nav, "🔴 導覽列還有「寫信」"
+    assert nav.count('href="/inbox/t/"') == 1 and "對話" in nav
+    side = html.split('class="chat-side', 1)[1]
+    assert 'href="/inbox/t/new"' in side, "對話頁左欄要有「寫信」鈕(寫信唯一的入口)"
+
+    _html, nav = nav_of("/inbox/t/new")
+    active = re.findall(r'<a class="app-nav-link[^"]*is-active[^"]*" href="([^"]+)"', nav)
+    assert active == ["/inbox/t/"], f"寫信頁的導覽列應亮「對話」,實得 {active}"
+
 # ── 3. 時間顯示 ─────────────────────────────────────────────────────────────
 
 def test_taipei_filter():

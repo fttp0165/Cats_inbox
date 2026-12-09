@@ -44,13 +44,12 @@
         {% if can_read %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'inbox' }}" href="{{ base_path }}/">{{ icons.icon("inbox", 16) }}收件匣</a></li>
         {% endif %}
-        {# T16c:「對話」= 人對人的對話列表;reader 也看得到自己的對話(收得到信就要看得到串) #}
+        {# T16c:「對話」= 人對人的對話列表;reader 也看得到自己的對話(收得到信就要看得到串)。
+           T40(Q-20261209-1139):原本旁邊還有一個「寫信」,Benny 2026-12-09 要求兩個合併 ——
+           寫信改由對話頁左欄的「寫信」鈕進入(只給 `send_message`),寫信頁也亮「對話」。
+           ⚠ 不要把「寫信」加回導覽列:`tests/test_ui_design.py::test_nav_has_one_chat_entry_and_no_compose_t40` #}
         {% if can_read %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'threads' }}" href="{{ base_path }}/t/">{{ icons.icon("mail", 16) }}對話</a></li>
-        {% endif %}
-        {# T16b:「寫信」= 找人 → 寫第一則;只有 `send_message` 才顯示(reader 點了會 403) #}
-        {% if can_send %}
-          <li><a class="app-nav-link{{ ' is-active' if nav_active == 'compose' }}" href="{{ base_path }}/t/new">{{ icons.icon("edit", 16) }}寫信</a></li>
         {% endif %}
         {% if can_publish %}
           <li><a class="app-nav-link{{ ' is-active' if nav_active == 'publish' }}" href="{{ base_path }}/announcements/new">{{ icons.icon("bell", 16) }}發布公告</a></li>
