@@ -55,6 +55,7 @@ TARGETS = [
     ROOT / "docs" / "plans" / "管理員所有人列表計畫書.md",
     ROOT / "docs" / "plans" / "人對人站內信計畫書.md",
     ROOT / "docs" / "plans" / "公告寄Email計畫書.md",
+    ROOT / "docs" / "plans" / "管理員訊息查詢改版計畫書.md",
     ROOT / "README.md",
 ]
 
