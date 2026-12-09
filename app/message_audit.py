@@ -5,7 +5,7 @@
 副作用: `search_and_record` 寫一列稽核(只新增);其餘函式只讀。
 
 🔴 本專案**唯一**能讀別人訊息的路徑。四條件(A.3)在本檔的落點:
-   ① 事由必填、逐次寫稽核、稽核只增不改 —— `validate_reason`、`record_query`;
+   ① ~~事由必填~~ 事由由系統自動記錄(T55,憲法 v1.22)、逐次寫稽核、稽核只增不改 —— `auto_reason`、`record_query`;
       本檔(與整個 `app/`)沒有任何改 / 刪稽核表的程式碼,源碼守門釘住;PG 觸發器再擋一次(`0005`)。
    ② 條件、事由、內容不進 log —— 本檔只 log `messages_queried`(sub + 筆數);驗證失敗的錯誤訊息不回彈原值。
    ③ 公告告知 —— 不在程式裡(T17 發版檢查);寄信頁的固定提示在 T16b。
@@ -62,6 +62,26 @@ class Criteria:
     category: str
     date_from: date
     date_to: date
+
+
+def auto_reason(session: Session, actor_sub: str, now: datetime | None = None) -> str:
+    """T55:由伺服器產生這次查詢的事由 ——「YYYY-MM-DD HH:MM 管理員 <帳號> 查閱」(台北時間)。
+
+    參數: actor_sub — 查詢者(取自 token);now — 測試用,預設現在
+    回傳: 事由字串(必定通過 `validate_reason`)
+    為什麼(Q-20261209-1636 選 A;憲法 A.3 ① v1.22):管理員不再打字,稽核仍逐次留下誰、何時。
+    🔴 表單的 `reason` 一律不採信 —— 稽核上的字不能由被稽核的人決定(同 `sender_sub` 只取 token)。
+    🔴 帳號取名冊 `username`;去掉看不見與控制字元,空了就用 `sub`(共用 / 未同步名冊的人)。
+       帳號寫進稽核表可以(契約 v4.0 §4.2),但**不得進 log**(A.3 ②):呼叫端只 log sub + 筆數。
+    """
+    when = (now or datetime.now(timezone.utc)).astimezone(_TAIPEI).strftime("%Y-%m-%d %H:%M")
+    username = session.scalar(select(DirectoryPerson.username).where(DirectoryPerson.sub == actor_sub))
+    # 換行、tab 也併成一個空白:稽核頁一列一行
+    account = " ".join(_CONTROL_CHARS.sub("", strip_invisible(username or "")).split()) or actor_sub
+    # 帳號極長時截斷,整句仍在 REASON_MAX 之內(稽核欄位長度)
+    head, tail = f"{when} 管理員 ", " 查閱"
+    account = account[: REASON_MAX - len(head) - len(tail)]
+    return validate_reason(f"{head}{account}{tail}")
 
 
 def validate_reason(text: str | None) -> str:

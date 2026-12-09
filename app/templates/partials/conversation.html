@@ -28,11 +28,14 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="form-label visually-hidden" for="reply-body">回覆內容</label>
     <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
-              required placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+              required data-enter-send placeholder="純文字,最多 {{ body_max }} 字"></textarea>
     <div class="form-actions">
+      <p class="enter-hint">Enter 送出,Shift+Enter 換行</p>
       <button class="btn btn-brand" type="submit">送出</button>
     </div>
   </form>
+  {# T54:Enter 送出。腳本帶這一次回應的 CSP nonce(main.py 的 script-src 只放行它)#}
+<script src="{{ base_path }}/assets/chat.js" nonce="{{ request.state.csp_nonce }}" defer></script>
 {% elif peer_unavailable %}
   <div class="note note-quiet">{{ icons.icon("info", 16) }}<span>對方目前無法接收站內信。</span></div>
 {% endif %}

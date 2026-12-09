@@ -2,7 +2,7 @@
 
    🔴 進到這一頁 = 已寫一列稽核(「看了 X 的對談對象」)。這一頁**只有對象、則數、最後往來時間**,
       沒有任何主旨或內文 —— 內文在下一步,下一步再寫一列稽核。
-   🔴 每一顆按鈕都是帶著**同一個事由**的 POST(隱藏欄位);事由、人都不進網址。
+   🔴 每一顆按鈕都是 POST;人不進網址。T55 起事由由伺服器每一步自動產生,頁面不帶。
    🔴 每一列帶 `data-peer` / `data-count`:測試以它比對對象與則數。
    ⚠ 零 JS;每個 `<form>` 都帶 csrf_token。 #}
 {% extends "layout/base.html" %}
@@ -20,7 +20,6 @@
     <div class="head-actions">
       <form method="post" action="{{ base_path }}/admin/messages">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="reason" value="{{ reason }}">
         <button class="btn btn-sm btn-outline-secondary btn-ghost" type="submit">← 換一個人</button>
       </form>
       <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages/audit">查詢紀錄</a>
@@ -29,13 +28,12 @@
 
   <div class="note note-quiet mb-3">
     {{ icons.icon("info", 16) }}
-    <span>這一次查看已記入稽核紀錄。事由:<span class="audit-reason">{{ reason }}</span></span>
+    <span>這一次查看已記入稽核紀錄:<span class="audit-reason">{{ reason }}</span></span>
   </div>
 
   {% if rows %}
   <form method="post" action="{{ base_path }}/admin/messages/thread">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="reason" value="{{ reason }}">
     <input type="hidden" name="user" value="{{ user_sub }}">
     <div class="table-card">
       <div class="table-responsive">

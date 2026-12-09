@@ -37,7 +37,7 @@ figure.svg svg { max-width:100%; height:auto; }
 </head>
 <body>
 <h1>cats-inbox 管理員訊息查詢改版計畫書(T39:人 → 對談對象 → 對話)</h1>
-<p><strong>建立日期:</strong> 2026-12-09 10:52<br><strong>最後更新:</strong> 2026-12-09 11:13<br><strong>版本:</strong> v1.2<br><strong>對應任務:</strong> <strong>T39</strong>(改 T16f 的畫面與查詢入口;稽核表與四條件不變)<br><strong>對應問題:</strong> Q-20261209-1051(交辦:訊息查詢太繁瑣、不易查詢,改成「列出使用者 → 點選使用者出現對談對象 → 點入對談對象出現對話紀錄」;計畫書核可題同號)<br><strong>需求來源:</strong> Benny 2026-12-09 看 <code>/inbox/admin/messages</code> 截圖後提出<br><strong>性質:</strong> ✅ <strong>已核可</strong>(Q-20261209-1051 選 A,Benny 2026-12-09:「照計畫書做,舊的條件查詢收進『進階查詢』,關鍵字和日期查詢照舊能用」)。🔴 本功能是憲法 A.3 讀取範圍的<strong>唯一例外</strong></p>
+<p><strong>建立日期:</strong> 2026-12-09 10:52<br><strong>最後更新:</strong> 2026-12-09 17:07<br><strong>版本:</strong> v1.3<br><strong>對應任務:</strong> <strong>T39</strong>(改 T16f 的畫面與查詢入口;稽核表與四條件不變)<br><strong>對應問題:</strong> Q-20261209-1051(交辦:訊息查詢太繁瑣、不易查詢,改成「列出使用者 → 點選使用者出現對談對象 → 點入對談對象出現對話紀錄」;計畫書核可題同號)、Q-20261209-1636(§2 事由改自動記錄,T55)<br><strong>需求來源:</strong> Benny 2026-12-09 看 <code>/inbox/admin/messages</code> 截圖後提出<br><strong>性質:</strong> ✅ <strong>已核可</strong>(Q-20261209-1051 選 A,Benny 2026-12-09:「照計畫書做,舊的條件查詢收進『進階查詢』,關鍵字和日期查詢照舊能用」)。🔴 本功能是憲法 A.3 讀取範圍的<strong>唯一例外</strong></p>
 <hr>
 <h2>0. 一頁摘要</h2>
 <div class="tablewrap"><table><thead><tr><th>項目</th><th>現在(T16f)</th><th>改版後(T39)</th></tr></thead><tbody><tr><td>進入點</td><td>一張表單:事由、寄件人、收件人、關鍵字、類別、起訖日期,全部填完才查得到</td><td><strong>使用者列表</strong>(名冊;可搜帳號 / 姓名、篩部門)</td></tr><tr><td>第二步</td><td>——</td><td>點某人 → 填一次事由 → 列出<strong>他的對談對象</strong>(帳號、姓名、部門、則數、最後往來時間;另一列「系統通知」)</td></tr><tr><td>第三步</td><td>——</td><td>點對談對象 → 兩人之間的<strong>對話紀錄</strong>(最後 50 則,舊到新;可按「更早 50 則」)</td></tr><tr><td>事由</td><td>每次查詢重填</td><td><strong>填一次</strong>,之後每一步的按鈕自動帶著同一個事由送出;每一步各寫一筆稽核</td></tr><tr><td>稽核</td><td>每次查詢一筆(誰、何時、事由、條件、看了哪幾則)</td><td><strong>不變</strong>;每一步各一筆(看對談對象清單那一步也算:<code>message_ids</code> 為空、筆數記<strong>列出幾個對象</strong>,見 §1)</td></tr><tr><td>舊表單</td><td>唯一入口</td><td>收進「進階查詢」連結(照舊可用關鍵字、日期、類別查)</td></tr></tbody></table></div>
@@ -55,6 +55,7 @@ figure.svg svg { max-width:100%; height:auto; }
    ▼ 「更早 50 則」(POST,帶事由與游標)→ 再寫一筆稽核</code></pre>
 <p>「系統通知」那一列 = 系統發給此人的通知(公告不算:公告是全員看得到的,不必用這條路查)。</p>
 <h2>2. 事由怎麼帶 —— 為什麼不違反 A.3 ①</h2>
+<blockquote><p>⚠ <strong>v1.3(T55,Q-20261209-1636 A;憲法 A.3 ① v1.22):本節與 §0 表格「事由」列、§1 流程圖的「填事由」已被取代</strong> —— 事由欄拿掉,伺服器每一步自動寫「YYYY-MM-DD HH:MM 管理員 &lt;帳號&gt; 查閱」,表單送來的 <code>reason</code> 一律忽略。以下保留為 T39 當時的設計紀錄。</p></blockquote>
 <p>A.3 ①:「每次查詢<strong>必填事由</strong>,逐次寫入稽核表(誰、何時、事由、條件、看了哪幾則)」。</p>
 <ul><li>每一步都是一個<strong>帶著事由送出的 POST</strong>:事由放在表單的隱藏欄位,伺服器每一步都重新驗證(10–200 字),<strong>少了就 400、不給結果、不寫稽核</strong>。管理員只打一次字,但每一次查詢都有事由。</li><li><strong>不在伺服器上存「這次查閱的事由」</strong>(不加 session 狀態、不加資料表):事由跟著每個請求走,稽核表記下的就是那一步送出的事由。</li><li>對談對象清單<strong>算一次查詢</strong>(它揭露了「誰跟誰有往來」),照樣寫稽核;使用者列表不算(那只是名冊,角色後台本來就看得到)。</li></ul>
 <div class="tablewrap"><table><thead><tr><th>A.3 條件</th><th>改版後的落點</th></tr></thead><tbody><tr><td>① 事由必填、逐次寫稽核、稽核只增不改</td><td>如上;沿用 <code>record_query</code>,稽核表結構不變(<code>criteria</code> 本來就是 JSON);源碼守門與 PG 觸發器(<code>0005</code>)照舊</td></tr><tr><td>② 條件、事由、內容不進 log</td><td>log 只記 <code>messages_queried</code>(操作者 sub + 筆數),新加的兩步照同一個函式</td></tr><tr><td>③ 上線前公告告知</td><td>不變(T17 已處理);本次不改告知內容</td></tr><tr><td>④ 只掛 <code>admin</code></td><td>新路由一律 <code>require_capability(CAP_AUDIT_MESSAGES)</code>;反向測試:<code>sender</code> / <code>announcer</code> / 無角色 → 403</td></tr></tbody></table></div>
@@ -70,6 +71,6 @@ figure.svg svg { max-width:100%; height:auto; }
 <h2>7. 時間估計</h2>
 <p>約 6–8 小時(Claude 施工,含紅測試、截圖、文件);發版另計,隨下一個 patch 版。</p>
 <h2>版本歷史</h2>
-<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.2</td><td>2026-12-09</td><td>Benny</td><td>§0 稽核列更正:原寫「對談對象那一步記成 0 則」與 §1「<code>result_count</code> = 對象數」不一致,依 §1 實作並回寫(T39 dev-log;第二條5)</td></tr><tr><td>v1.1</td><td>2026-12-09</td><td>Benny</td><td>核可(<strong>Q-20261209-1051</strong> 選 A);內容未改</td></tr><tr><td>v1.0</td><td>2026-12-09</td><td>Benny</td><td>初版(Q-20261209-1051):人 → 對談對象 → 對話;事由填一次、每步帶著送出並各寫一筆稽核;舊表單收進「進階查詢」</td></tr></tbody></table></div>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.3</td><td>2026-12-09</td><td>Benny</td><td>§2 事由的帶法被 T55 取代:事由改由伺服器自動寫(<strong>Q-20261209-1636</strong> 選 A;憲法 A.3 ① v1.22);原文保留為設計紀錄</td></tr><tr><td>v1.2</td><td>2026-12-09</td><td>Benny</td><td>§0 稽核列更正:原寫「對談對象那一步記成 0 則」與 §1「<code>result_count</code> = 對象數」不一致,依 §1 實作並回寫(T39 dev-log;第二條5)</td></tr><tr><td>v1.1</td><td>2026-12-09</td><td>Benny</td><td>核可(<strong>Q-20261209-1051</strong> 選 A);內容未改</td></tr><tr><td>v1.0</td><td>2026-12-09</td><td>Benny</td><td>初版(Q-20261209-1051):人 → 對談對象 → 對話;事由填一次、每步帶著送出並各寫一筆稽核;舊表單收進「進階查詢」</td></tr></tbody></table></div>
 </body>
 </html>

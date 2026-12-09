@@ -185,6 +185,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .note .ico { flex: 0 0 auto; margin-top: .15rem; }
 .note-quiet { background: #eef1f5; color: var(--ink-soft); }
 .form-actions { display: flex; align-items: center; gap: .75rem; margin-top: 1.25rem; }
+/* T54:「Enter 送出,Shift+Enter 換行」—— 放在送出鈕右邊(order),不改鈕的位置 */
+.enter-hint { order: 2; margin: 0; font-size: .75rem; color: var(--muted); }
 .btn-brand { background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 999px; padding: .5rem 1.3rem; font-weight: 600; }
 .btn-brand:hover { background: var(--brand-ink); border-color: var(--brand-ink); color: #fff; }
 .btn-ghost { border-radius: 999px; padding: .5rem 1.1rem; font-weight: 500; }

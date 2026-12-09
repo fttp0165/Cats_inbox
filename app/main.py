@@ -224,11 +224,11 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
            (攻擊者注入一次就永久有效),而寫死的版本在畫面上與正確的版本
            **一模一樣**。
 
-        🔴 **沒有 `script-src` 這一項是刻意的** —— 它會落回
-           `default-src 'none'`,也就是**本服務不執行任何 JavaScript**。
-           全站是伺服器端算繪,現在一支腳本都沒有。
-           ⚠ 日後要加腳本,必須同時在此加 `script-src 'nonce-...'`
-           並在那個 `<script>` 上帶 nonce;不加的話腳本會被靜默擋掉。
+        🔴 **`script-src` 只有這一次的 nonce**(T54 起;原本完全沒有這一項 = 零 JS)。
+           唯一的腳本是 `assets/chat.js`(對話輸入框 Enter 送出),只在有對話輸入框的頁面以
+           `<script nonce=…>` 載入。**不用 `'self'`**:統一入口是單一 hostname,同源上還有別的 App,
+           `'self'` 會放行同 hostname 上任何一支腳本檔;nonce 只放行本服務在這次回應裡點名的那一支。
+           🔴 不得加 `'unsafe-inline'`、`'unsafe-eval'`、外部網域(SSO 契約 §4.10 禁外部 CDN)。
 
         ⚠ `frame-ancestors 'none'` 表示**不可被嵌入 iframe**。
         🔴 T16c 起**唯一的例外是浮動訊息窗** `{base}/dock/`(含結尾斜線)底下:`'self'`,
@@ -254,6 +254,7 @@ def create_app(*, transport=None, clock=None) -> FastAPI:
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; "
             f"style-src 'self' 'nonce-{nonce}'; "
+            f"script-src 'nonce-{nonce}'; "
             "img-src 'self' data:; "
             "font-src 'self'; "
             "connect-src 'self'; "

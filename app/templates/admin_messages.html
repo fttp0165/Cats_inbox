@@ -29,7 +29,7 @@
   <div class="note mb-3">
     {{ icons.icon("info", 16) }}
     <span>
-      <strong>事由必填</strong>({{ reason_min }}–{{ reason_max }} 字)。每一次查詢都寫進<strong>稽核紀錄</strong>:誰、何時、事由、條件、看到哪幾則;
+      每一次查詢都自動寫進<strong>稽核紀錄</strong>:日期時間、哪位管理員、條件、看到哪幾則;
       紀錄<strong>不能修改或刪除</strong>,<strong>所有管理員</strong>都看得到彼此的查詢。<br>
       寄件人、收件人、關鍵字至少填一項;期間最長 {{ span_max }} 天;結果最多 {{ limit }} 則(新到舊)。
       當事人不會收到通知。
@@ -39,11 +39,6 @@
   <form class="form-card audit-form mb-4" method="post" action="{{ base_path }}/admin/messages/search">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <div class="audit-grid">
-      <div class="audit-field audit-field-wide">
-        <label class="form-label" for="reason">事由(必填)</label>
-        <input class="form-control" id="reason" name="reason" minlength="{{ reason_min }}" maxlength="{{ reason_max }}"
-               value="{{ form.reason }}" placeholder="例:依法遵調查單 2026-001,查閱指定期間往來" required autocomplete="off">
-      </div>
       <div class="audit-field">
         <label class="form-label" for="sender">寄件人(帳號或識別碼)</label>
         <input class="form-control" id="sender" name="sender" maxlength="128" value="{{ form.sender }}" autocomplete="off">

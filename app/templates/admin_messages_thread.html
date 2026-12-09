@@ -2,7 +2,7 @@
 
    🔴 進到這一頁 = 已寫一列稽核,`message_ids` 與本頁每一則的 `data-mid` 逐一相同(測試比對)。
    🔴 主旨、內文一律預設跳脫(不得加 `|safe`):內文是別人寫的字(stored XSS 第一風險)。
-   🔴 「更早 50 則」也是帶事由的 POST,再寫一列稽核;游標(`before`)= 本頁最舊那則的 id。
+   🔴 「更早 50 則」也是 POST,再寫一列稽核(事由自動,T55);游標(`before`)= 本頁最舊那則的 id。
    ⚠ 以「此人」為視角:他寄出的靠右(與他自己在對話頁看到的一樣)。零 JS;每個 `<form>` 都帶 csrf_token。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
@@ -29,13 +29,11 @@
     <div class="head-actions">
       <form method="post" action="{{ base_path }}/admin/messages/user">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="reason" value="{{ reason }}">
         <input type="hidden" name="user" value="{{ user }}">
         <button class="btn btn-sm btn-outline-secondary btn-ghost" type="submit">← 對談對象(會再記一筆)</button>
       </form>
       <form method="post" action="{{ base_path }}/admin/messages">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="reason" value="{{ reason }}">
         <button class="btn btn-sm btn-outline-secondary btn-ghost" type="submit">換一個人</button>
       </form>
     </div>
@@ -43,13 +41,12 @@
 
   <div class="note note-quiet mb-3">
     {{ icons.icon("info", 16) }}
-    <span>這一頁({{ messages|length }} 則)已記入稽核紀錄。事由:<span class="audit-reason">{{ reason }}</span></span>
+    <span>這一頁({{ messages|length }} 則)已記入稽核紀錄:<span class="audit-reason">{{ reason }}</span></span>
   </div>
 
   {% if older and messages %}
   <form class="mb-3" method="post" action="{{ base_path }}/admin/messages/thread">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="reason" value="{{ reason }}">
     <input type="hidden" name="user" value="{{ user }}">
     <input type="hidden" name="peer" value="{{ peer }}">
     <input type="hidden" name="before" value="{{ messages[0].id }}">

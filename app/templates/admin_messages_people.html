@@ -1,10 +1,10 @@
 {# 訊息查詢 第一步:使用者列表(T39;Q-20261209-1051)。需 `audit_messages`(只有 admin)。
 
    🔴 這一頁只有**名冊**(帳號、姓名、部門):不查訊息、不寫稽核,也不顯示「此人有幾則訊息」——
-      那是訊息資訊,要帶事由才能看(計畫書 §3)。
-   🔴 整張表是**一個** POST 表單:上方填一次事由,每一列是一顆送出鈕(`name="user"` = sub)。
-      事由不進網址;按下去就是一次查詢(對談對象清單),寫一列稽核。
-   🔴 頁首那段說明(事由、稽核、所有管理員看得到)不得拿掉(`tests/test_message_audit*.py`)。
+      那是訊息資訊,要經過一次有稽核的查詢才能看(計畫書 §3)。
+   🔴 整張表是**一個** POST 表單:每一列是一顆送出鈕(`name="user"` = sub)。
+      人不進網址;按下去就是一次查詢(對談對象清單),寫一列稽核(事由由伺服器自動寫,T55)。
+   🔴 頁首那段說明(稽核、所有管理員看得到)不得拿掉(`tests/test_message_audit*.py`)。
    ⚠ 零 JS、`style="…"` 屬性會被 CSP 擋;每個 `<form>` 都帶 csrf_token。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
@@ -27,8 +27,7 @@
   <div class="note mb-3">
     {{ icons.icon("info", 16) }}
     <span>
-      <strong>事由必填</strong>({{ reason_min }}–{{ reason_max }} 字),填一次即可,之後每一步都帶著同一個事由。
-      看對談對象、看對話、看更早的訊息,<strong>每一步</strong>都寫進<strong>稽核紀錄</strong>(誰、何時、事由、看了誰、看到哪幾則);
+      看對談對象、看對話、看更早的訊息,<strong>每一步</strong>都自動寫進<strong>稽核紀錄</strong>(日期時間、哪位管理員、看了誰、看到哪幾則);
       紀錄<strong>不能修改或刪除</strong>,<strong>所有管理員</strong>都看得到彼此的查詢。當事人不會收到通知。
       要用關鍵字、日期、類別查,請用「進階查詢」。
     </span>
@@ -58,11 +57,7 @@
 
   <form method="post" action="{{ base_path }}/admin/messages/user">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="form-card audit-form mb-3">
-      <label class="form-label" for="reason">事由(必填)</label>
-      <input class="form-control" id="reason" name="reason" minlength="{{ reason_min }}" maxlength="{{ reason_max }}"
-             value="{{ reason }}" placeholder="例:依法遵調查單 2026-001,查閱指定人員往來" required autocomplete="off">
-    </div>
+    {# T55:事由欄拿掉(Q-20261209-1636 A)—— 稽核的事由由伺服器自動寫「日期時間 管理員 <帳號> 查閱」 #}
 
     <p class="page-sub mb-2"><span>共 {{ rows|length }} 人</span></p>
     {% if rows %}

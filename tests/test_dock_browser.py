@@ -304,3 +304,71 @@ def test_t50_sidebar_search_finds_people_and_opens_empty_conversation(live, brow
     assert re.search(r"/inbox/t/[0-9a-f-]{36}$", page.url), page.url
     assert page.locator("aside.chat-side a.thread-row.is-current").count() == 1, "左欄出現這一串且反白"
     ctx.close()
+
+
+def test_t54_enter_sends_shift_enter_breaks_line_and_ime_does_not_send(live, browser, db_session):
+    """T54(Q-20261209-1635-2):Enter 送出、Shift+Enter 換行、輸入法選字中的 Enter 不送、空白不送。
+
+    Chromium 1280px;走真的瀏覽器才驗得到 CSP nonce 真的放行了 chat.js(被擋的話 Enter 只會換行)。
+    """
+    from sqlalchemy import select
+
+    from app.models import Message
+    from app.repo import grant_role
+
+    origin, authz = live
+    _people(db_session)
+    grant_role(db_session, ME, "sender", granted_by="test")
+    db_session.commit()
+    authz.logged_in = True
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = ctx.new_page()
+    errors = []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.goto(f"{origin}/inbox/oidc/login")
+    page.goto(f"{origin}/inbox/t/to/{PEER}")
+    if page.locator("dialog.whats-new[open]").count():
+        with page.expect_navigation():
+            page.click("dialog.whats-new form.whats-new-actions button[type=submit]")
+        page.goto(f"{origin}/inbox/t/to/{PEER}")
+    box = page.locator("section.chat-main textarea[name=body]")
+    url = page.url
+
+    # 空白 + Enter:不送
+    box.click()
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    assert page.url == url and box.input_value() == ""
+
+    # Shift+Enter:換行、不送
+    box.type("第一行")
+    page.keyboard.press("Shift+Enter")
+    box.type("第二行")
+    page.wait_for_timeout(300)
+    assert page.url == url and box.input_value() == "第一行\n第二行"
+
+    # 輸入法選字中的 Enter(isComposing):不送、不改字
+    box.evaluate("""t => t.dispatchEvent(new KeyboardEvent('keydown',
+        {key: 'Enter', bubbles: true, cancelable: true, isComposing: true}))""")
+    page.wait_for_timeout(300)
+    assert page.url == url and box.input_value() == "第一行\n第二行"
+
+    # Enter:送出 → 進到新開的對話
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    assert re.search(r"/inbox/t/[0-9a-f-]{36}$", page.url), page.url
+    db_session.expire_all()
+    bodies = list(db_session.scalars(select(Message.body).where(Message.sender_sub == ME)))
+    # 瀏覽器送表單時 textarea 的換行一律是 CRLF(HTML 規格;按「送出」鈕也一樣,不是 T54 造成的)
+    assert [b.replace("\r\n", "\n") for b in bodies] == ["第一行\n第二行"], "🔴 送出的內容要保留 Shift+Enter 的換行"
+
+    # 對話頁的回覆框同樣 Enter 送出
+    reply = page.locator("section.chat-main textarea[name=body]")
+    reply.click()
+    reply.type("第二則")
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    db_session.expire_all()
+    assert db_session.scalar(select(Message.id).where(Message.body == "第二則")) is not None
+    assert not [e for e in errors if "Content Security Policy" in e], f"CSP 擋了東西:{errors}"
+    ctx.close()

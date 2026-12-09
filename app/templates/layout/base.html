@@ -11,8 +11,8 @@
       ⚠ 檔案必須在 `StaticFiles` 掛載的目錄底下(portal 2026-08-03:檔案在、路徑對、app 不送,
       症狀是整頁沒樣式而伺服器零錯誤);守門在 `tests/test_static.py`。
    🔴 **嚴格 CSP(T10)**:`<style>` 帶逐請求 nonce;**`style="…"` 屬性一律不可用**
-      (nonce 對屬性無效,症狀是版面走鐘且伺服器零錯誤);零 `<script>`(CSP 無 `script-src`,
-      會被靜默擋掉);`font-src 'self'` 所以不載網路字型,用系統字型堆疊(見 app.css)。
+      (nonce 對屬性無效,症狀是版面走鐘且伺服器零錯誤);`<script>` 只有對話輸入框的
+      `chat.js`(T54,帶 nonce;CSP 的 `script-src` 只放行這次的 nonce,沒帶的腳本會被靜默擋掉);`font-src 'self'` 所以不載網路字型,用系統字型堆疊(見 app.css)。
    🔴 light 主題寫死,不做 `prefers-color-scheme` 深色切換(憲法第四條 1/2)。
 
    🔴 **導覽列只顯示這個人真的有能力的入口**(`can_read` / `can_publish` / `can_admin`,

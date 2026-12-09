@@ -39,6 +39,8 @@ USER = "/inbox/admin/messages/user"
 THREAD = "/inbox/admin/messages/thread"
 ADV = "/inbox/admin/messages/advanced"
 REASON = "依法遵調查單 2026-009 查閱"
+# T55:稽核的事由 = 伺服器自動寫的這一句(台北時間;帳號取名冊)
+AUTO = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2} 管理員 u-me 查閱$")
 
 
 def _carol(db_session) -> None:
@@ -67,7 +69,7 @@ def _seed_conversations(db_session):
 
 
 def _f(tok, **kw) -> dict:
-    data = {"csrf_token": tok, "reason": REASON}
+    data = {"csrf_token": tok}        # T55:不送 reason(伺服器自動寫)
     data.update(kw)
     return data
 
@@ -119,9 +121,9 @@ def test_people_list_shows_directory_without_any_message_info(app_client_bootstr
     for x in m.values():
         assert x.subject not in r.text and x.body not in r.text
     assert _shown_ids(r.text) == []
-    # 一個 POST 表單:事由欄 + 每一列一顆送出鈕(name="user" value=sub)
+    # 一個 POST 表單:每一列一顆送出鈕(name="user" value=sub);T55 起沒有事由欄
     assert re.search(r'<form[^>]+method="post"[^>]+action="/inbox/admin/messages/user"', r.text)
-    assert 'name="reason"' in r.text
+    assert 'name="reason"' not in r.text
     assert f'name="user" value="{ALICE}"' in r.text
     assert _audits(db_session) == []
 
@@ -138,12 +140,12 @@ def test_people_list_search_and_dept_filter(app_client_bootstrap, db_session):
     assert _audits(db_session) == []
 
 
-def test_back_to_list_by_post_prefills_reason_without_audit(app_client_bootstrap, db_session):
-    """從對談對象頁「換一個人」:POST 回列表、事由預先帶入;事由不進網址、不寫稽核。"""
+def test_back_to_list_by_post_without_audit(app_client_bootstrap, db_session):
+    """從對談對象頁「換一個人」:POST 回列表、不寫稽核;T55 起送來的 reason 不回填(沒有欄位)。"""
     http, tok = _admin(app_client_bootstrap, db_session)
     r = http.post(LIST, data=_f(tok, reason="<b>REASON-PREFILL</b> 依法遵調查"), follow_redirects=False)
     assert r.status_code == 200 and "location" not in r.headers
-    assert 'value="&lt;b&gt;REASON-PREFILL&lt;/b&gt; 依法遵調查"' in r.text
+    assert "REASON-PREFILL" not in r.text
     assert _audits(db_session) == []
 
 
@@ -156,7 +158,7 @@ def test_back_to_list_requires_csrf(app_client_bootstrap, db_session):
 def test_list_page_still_states_the_rules_and_links_advanced(app_client_bootstrap, db_session):
     http, _tok = _admin(app_client_bootstrap, db_session)
     page = http.get(LIST)
-    for must in ("事由", "稽核", "所有管理員"):
+    for must in ("自動", "稽核", "所有管理員"):
         assert must in page.text
     assert f'href="{ADV}"' in page.text
     assert 'href="/inbox/admin/messages/audit"' in page.text
@@ -176,23 +178,8 @@ def test_advanced_is_the_old_form(app_client_bootstrap, db_session):
     assert _audits(db_session) == []
 
 
-# ═══════════════════════════════════════════════════════════════════
-# 驗收 2:事由不合格 → 400、零稽核、沒有內容
-# ═══════════════════════════════════════════════════════════════════
-@pytest.mark.parametrize("path", [USER, THREAD])
-@pytest.mark.parametrize("reason,code", [
-    ("", "reason_required"),
-    ("太短了九個字啊啊啊", "reason_required"),
-    ("x" * 201, "reason_too_long"),
-    ("依法遵調查單\x00查閱用途", "invalid_characters"),
-])
-def test_bad_reason_is_400_with_zero_audit(app_client_bootstrap, db_session, path, reason, code):
-    http, tok = _admin(app_client_bootstrap, db_session)
-    _seed_conversations(db_session)
-    r = http.post(path, data=_f(tok, reason=reason, user=ALICE, peer=BOB))
-    assert r.status_code == 400 and r.json()["error"] == code
-    assert "BODY-AB" not in r.text and "carol" not in r.text
-    assert _audits(db_session) == []
+# T55:原「驗收 2:事由不合格 → 400」拿掉 —— 事由改由伺服器自動產生(Q-20261209-1636 A),
+#      送來的 reason 一律忽略(見 tests/test_audit_auto_reason_t55.py)
 
 
 @pytest.mark.parametrize("path,over,code", [
@@ -268,14 +255,14 @@ def test_partners_lists_people_counts_and_system_row(app_client_bootstrap, db_se
     for x in m.values():
         assert x.body not in text and x.subject not in text
     assert _shown_ids(text) == []
-    # 下一步:按鈕帶著同一個事由(隱藏欄位)
-    assert f'name="reason" value="{REASON}"' in text
+    # T55:下一步的按鈕不帶事由(伺服器每一步自動寫)
+    assert 'name="reason"' not in text
     assert re.search(r'<form[^>]+method="post"[^>]+action="/inbox/admin/messages/thread"', text)
 
     rows = _audits(db_session)
     assert len(rows) == 1
     a = rows[0]
-    assert (a.actor_sub, a.reason) == (ME, REASON)
+    assert a.actor_sub == ME and AUTO.match(a.reason), a.reason
     assert a.criteria == {"view": "partners", "user": ALICE}
     assert a.message_ids == []
     assert a.result_count == 3, "對象數(含系統通知那一列)"
@@ -389,15 +376,14 @@ def test_nothing_about_the_steps_reaches_the_logs(app_client_bootstrap, db_sessi
     t = _thread(db_session, ALICE, BOB)
     _msg(db_session, to=BOB, frm=ALICE, subject="SUBJ-SENTINEL-39", body="BODY-SENTINEL-39", thread=t)
     capsys.readouterr()
-    reason = "REASON-SENTINEL-39 依法遵調查"
-    assert http.post(USER, data=_f(tok, reason=reason, user="alice")).status_code == 200
-    r = http.post(THREAD, data=_f(tok, reason=reason, user=ALICE, peer=BOB))
+    assert http.post(USER, data=_f(tok, user="alice")).status_code == 200
+    r = http.post(THREAD, data=_f(tok, user=ALICE, peer=BOB))
     assert r.status_code == 200 and "BODY-SENTINEL-39" in r.text
-    http.post(THREAD, data=_f(tok, reason="短", user=ALICE, peer=BOB))
-    http.post(LIST, data=_f(tok, reason=reason))
+    http.post(THREAD, data=_f(tok, user=ALICE, peer=BOB, before="not-a-uuid"))   # 失敗路徑
+    http.post(LIST, data=_f(tok))
     out = capsys.readouterr()
     text = out.out + out.err
-    for s in ("SENTINEL-39", "alice", "Alice", ALICE, BOB, "愛麗絲", "鮑伯"):
+    for s in ("SENTINEL-39", "alice", "Alice", ALICE, BOB, "愛麗絲", "鮑伯", "u-me", "查閱"):
         assert s not in text, f"🔴 {s!r} 進了 log"
     logs = [json.loads(x) for x in out.out.splitlines() if x.startswith("{")]
     q = [x for x in logs if x.get("event") == "messages_queried"]
@@ -452,7 +438,7 @@ def test_browser_walks_people_partners_thread(live, browser, db_session):
 
     page.goto(f"{origin}/inbox/admin/messages")
     assert page.title().startswith("訊息查詢")
-    page.fill("#reason", REASON)
+    assert page.locator("#reason").count() == 0, "T55:沒有事由欄"
     if shots:
         page.screenshot(path=f"{shots}/t39_1_people.png", full_page=True)
     page.click(f'button[name="user"][value="{ALICE}"]')
@@ -469,7 +455,7 @@ def test_browser_walks_people_partners_thread(live, browser, db_session):
     ctx.close()
     rows = _audits(db_session)
     assert [r.criteria.get("view") for r in rows] == ["partners", "thread"]
-    assert {r.reason for r in rows} == {REASON}, "事由只打一次,兩步都帶著"
+    assert all(AUTO.match(r.reason) for r in rows), "T55:兩步的事由都是自動寫的"
 
 
 try:

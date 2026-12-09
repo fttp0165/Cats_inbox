@@ -6,8 +6,9 @@
       另有稽核檢視頁。規則全在 `app/message_audit.py`;這裡只做「能力 → CSRF → 驗證 → 呼叫資料層 → 算繪」。
 副作用: 對談對象清單、對話紀錄、條件查詢各寫一列稽核;使用者列表**不寫**(它只有名冊,角色後台本來就看得到)。
 
-🔴 T39 的事由:每一步都是**帶著事由的 POST**(隱藏欄位),伺服器每一步重新驗證 —— 管理員只打一次字,
-   但每一次查詢都有事由(A.3 ①)。伺服器上不存「這次查閱的事由」。
+🔴 T55 起事由**由伺服器自動產生**(`ma.auto_reason`:「日期時間 管理員 <帳號> 查閱」;Q-20261209-1636 選 A,
+   憲法 A.3 ① v1.22):頁面沒有事由欄,表單送來的 `reason` 一律忽略(端點根本不收這個欄位)。
+   每一次查詢照舊逐次寫一列稽核。
 
 🔴 相依順序:能力(401 / 403)→ CSRF(403)→ 驗證(400)。能力在 CSRF 之前:
    沒有權限的人拿到的是「找管理員開通」,不是「頁面過期」(同 T26 的名冊寫入)。
@@ -56,14 +57,18 @@ def build_audit_router(*, settings) -> APIRouter:
     def _defaults() -> dict:
         """表單預設值:近 30 天(台北日期)、類別全部、其他空白。"""
         today = datetime.now(TAIPEI).date()
-        return {"reason": "", "sender": "", "recipient": "", "keyword": "", "category": "all",
+        return {"sender": "", "recipient": "", "keyword": "", "category": "all",
                 "date_from": (today - timedelta(days=29)).isoformat(), "date_to": today.isoformat()}
 
     def _common() -> dict:
-        return {"categories": ma.CATEGORIES, "limit": ma.RESULT_LIMIT, "span_max": ma.SPAN_MAX_DAYS,
-                "reason_min": ma.REASON_MIN, "reason_max": ma.REASON_MAX}
+        return {"categories": ma.CATEGORIES, "limit": ma.RESULT_LIMIT, "span_max": ma.SPAN_MAX_DAYS}
 
-    def _people_page(request: Request, roles, *, q: str, dept: str, reason: str):
+    def _auto(sub: str) -> str:
+        """T55:這次查詢的事由(伺服器產生;見 `ma.auto_reason`)。另開一個短交易只讀名冊。"""
+        with session_scope() as s:
+            return ma.auto_reason(s, sub)
+
+    def _people_page(request: Request, roles, *, q: str, dept: str):
         """使用者列表(T39 第一步)。只有名冊資料:不查訊息、不寫稽核。
 
         🔴 列表上**不顯示**「此人有幾則訊息」—— 那是訊息資訊,要帶事由才能看(計畫書 §3)。
@@ -87,7 +92,7 @@ def build_audit_router(*, settings) -> APIRouter:
             rows = [r for r in rows if any(needle in (v or "").lower()
                                            for v in (r["username"], r["name_zh"], r["name"], r["sub"]))]
         return _page(request, roles, "admin_messages_people.html", rows=rows, q=query, dept=dept,
-                     dept_options=dept_options, reason=reason[: ma.REASON_MAX], **_common())
+                     dept_options=dept_options, **_common())
 
     @router.get("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
     def people_page(request: Request, q: str = Query(""), dept: str = Query(""),
@@ -100,26 +105,23 @@ def build_audit_router(*, settings) -> APIRouter:
           存取紀錄只記路徑(T21),不會進 log。
         """
         _sub, roles = identity
-        return _people_page(request, roles, q=q, dept=dept, reason="")
+        return _people_page(request, roles, q=q, dept=dept)
 
     @router.post("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
     def people_page_with_reason(request: Request,
                                 identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
-                                _csrf=Depends(require_csrf),
-                                reason: str = Form(default="")):
-        """從對談對象 / 對話頁「換一個人」:同一張列表,事由預先帶入(不進網址)。
+                                _csrf=Depends(require_csrf)):
+        """從對談對象 / 對話頁「換一個人」:回到同一張列表。
 
-        🔴 不查訊息、不寫稽核;事由**不驗證**(這裡只是把字放回欄位,真正送出時才驗),
-           只截到上限長度,輸出一律跳脫。
+        🔴 不查訊息、不寫稽核。T55 起沒有事由要帶回(保留 POST 是為了既有的「換一個人」按鈕不必改方法)。
         """
         _sub, roles = identity
-        return _people_page(request, roles, q="", dept="", reason=(reason or "").strip())
+        return _people_page(request, roles, q="", dept="")
 
     @router.post("/admin/messages/user", response_class=HTMLResponse, include_in_schema=False)
     def partners_page(request: Request,
                       identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
                       _csrf=Depends(require_csrf),
-                      reason: str = Form(default=""),
                       user: str = Form(default="")):
         """對談對象清單(T39 第二步)。
 
@@ -128,7 +130,7 @@ def build_audit_router(*, settings) -> APIRouter:
         錯誤: 401 / 403(能力、CSRF)/ 400(事由、人)/ 429 —— 🔴 都不查、不寫稽核
         """
         sub, roles = identity
-        r, u, _p, _b = ma.validate_step(reason=reason, user=user)
+        r, u, _p, _b = ma.validate_step(reason=_auto(sub), user=user)
         with session_scope() as s:
             user_sub, rows = ma.partners_and_record(s, actor_sub=sub, reason=r, user_raw=u)
             label = ma._labels(s, {user_sub}).get(user_sub)
@@ -139,7 +141,6 @@ def build_audit_router(*, settings) -> APIRouter:
     def thread_page(request: Request,
                     identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
                     _csrf=Depends(require_csrf),
-                    reason: str = Form(default=""),
                     user: str = Form(default=""),
                     peer: str = Form(default=""),
                     before: str = Form(default="")):
@@ -149,7 +150,8 @@ def build_audit_router(*, settings) -> APIRouter:
         錯誤: 401 / 403 / 400(事由、人、游標)/ 429 —— 🔴 都不查內容、不寫稽核
         """
         sub, roles = identity
-        r, u, p, cursor = ma.validate_step(reason=reason, user=user, peer=peer, before=before, need_peer=True)
+        r, u, p, cursor = ma.validate_step(reason=_auto(sub), user=user, peer=peer, before=before,
+                                          need_peer=True)
         with session_scope() as s:
             page = ma.thread_and_record(s, actor_sub=sub, reason=r, user_raw=u, peer_raw=p, before=cursor)
         return _page(request, roles, "admin_messages_thread.html", reason=r, peer_system=ma.PEER_SYSTEM,
@@ -170,7 +172,6 @@ def build_audit_router(*, settings) -> APIRouter:
         request: Request,
         identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
         _csrf=Depends(require_csrf),
-        reason: str = Form(default=""),
         sender: str = Form(default=""),
         recipient: str = Form(default=""),
         keyword: str = Form(default=""),
@@ -186,15 +187,15 @@ def build_audit_router(*, settings) -> APIRouter:
               🔴 400 時**不查詢、不寫稽核**
         """
         sub, roles = identity
-        c = ma.validate_criteria(reason=reason, sender=sender, recipient=recipient, keyword=keyword,
+        c = ma.validate_criteria(reason=_auto(sub), sender=sender, recipient=recipient, keyword=keyword,
                                  category=category, date_from=date_from, date_to=date_to)
         with session_scope() as s:
             results, more = ma.search_and_record(s, actor_sub=sub, c=c)
-        form = {"reason": c.reason, "sender": c.sender_raw, "recipient": c.recipient_raw,
+        form = {"sender": c.sender_raw, "recipient": c.recipient_raw,
                 "keyword": c.keyword, "category": c.category,
                 "date_from": c.date_from.isoformat(), "date_to": c.date_to.isoformat()}
         return _page(request, roles, "admin_messages.html", form=form, results=results,
-                     more=more, **_common())
+                     more=more, reason=c.reason, **_common())
 
     @router.get("/admin/messages/audit", response_class=HTMLResponse, include_in_schema=False)
     def audit_page(request: Request, identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):

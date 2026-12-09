@@ -96,7 +96,7 @@ def _day(days_ago: int) -> str:
 def _form(token: str, **over) -> dict:
     data = {
         "csrf_token": token,
-        "reason": "依法遵調查單 2026-001 查閱",
+        # T55:不再送 reason(事由由伺服器自動寫;送了也被忽略,見 tests/test_audit_auto_reason_t55.py)
         "sender": "",
         "recipient": "",
         "keyword": "",
@@ -189,11 +189,7 @@ def test_admin_with_wrong_csrf_is_rejected_without_audit(app_client_bootstrap, d
 # 驗收 2:不合格的查詢 → 400,零稽核列、零結果
 # ═══════════════════════════════════════════════════════════════════
 @pytest.mark.parametrize("over,code", [
-    ({"reason": ""}, "reason_required"),
-    ({"reason": "   "}, "reason_required"),
-    ({"reason": "太短了九個字啊啊啊"}, "reason_required"),          # 9 字
-    ({"reason": "x" * 201}, "reason_too_long"),
-    ({"reason": "依法遵調查單\x00查閱用途"}, "invalid_characters"),
+    # T55:事由的四種 400 拿掉 —— 事由改由伺服器自動產生(Q-20261209-1636 A);`validate_reason` 的單元測試在 test_review_t17
     ({"recipient": ""}, "criteria_required"),                       # 三個條件全空
     ({"date_from": ""}, "period_required"),
     ({"date_to": ""}, "period_required"),
@@ -245,7 +241,7 @@ def test_successful_query_writes_exactly_one_audit_row_matching_the_screen(app_c
     assert len(rows) == 1
     a = rows[0]
     assert a.actor_sub == ME
-    assert a.reason == "依法遵調查單 2026-001 查閱"
+    assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2} 管理員 u-me 查閱$", a.reason), "T55:事由自動寫"
     assert a.message_ids == shown, "🔴 稽核記的與畫面上出現的不一致"
     assert a.result_count == 2
     assert a.criteria["recipient"] == "alice" and a.criteria["recipient_sub"] == ALICE
@@ -415,14 +411,13 @@ def test_nothing_about_the_query_reaches_the_logs(app_client_bootstrap, db_sessi
     http, tok = _admin(app_client_bootstrap, db_session)
     _msg(db_session, to=ALICE, subject="SUBJ-SENTINEL-7f3", body="BODY-SENTINEL-7f3 KW-SENTINEL-7f3")
     capsys.readouterr()
-    r = http.post(SEARCH, data=_form(tok, recipient="Alice", keyword="KW-SENTINEL-7f3",
-                                     reason="REASON-SENTINEL-7f3 依法遵調查"))
+    r = http.post(SEARCH, data=_form(tok, recipient="Alice", keyword="KW-SENTINEL-7f3"))
     assert r.status_code == 200 and "BODY-SENTINEL-7f3" in r.text
-    # 失敗路徑也一樣
-    http.post(SEARCH, data=_form(tok, recipient="Alice", keyword="KW-SENTINEL-7f3", reason="短"))
+    # 失敗路徑也一樣(T55 起事由不會失敗,改用缺期間)
+    http.post(SEARCH, data=_form(tok, recipient="Alice", keyword="KW-SENTINEL-7f3", date_from=""))
     out = capsys.readouterr()
     text = out.out + out.err
-    for s in ("SENTINEL-7f3", "Alice", "alice", ALICE, "愛麗絲"):
+    for s in ("SENTINEL-7f3", "Alice", "alice", ALICE, "愛麗絲", "u-me", "查閱"):   # T55:自動事由含帳號
         assert s not in text, f"🔴 {s!r} 進了 log"
     logs = [json.loads(x) for x in out.out.splitlines() if x.startswith("{")]
     q = [x for x in logs if x.get("event") == "messages_queried"]
@@ -451,8 +446,7 @@ def test_admins_see_each_others_queries_without_bodies(app_client_bootstrap, db_
     _login(http, transport)
     _people(db_session)
     _msg(db_session, to=ALICE, subject="SUBJ-SENTINEL-9a", body="BODY-SENTINEL-9a")
-    r = http.post(SEARCH, data=_form(_token(http), recipient="Alice",
-                                     reason="<b>REASON-9a</b> 依法遵調查"))
+    r = http.post(SEARCH, data=_form(_token(http), recipient="Alice"))
     assert r.status_code == 200
 
     # 第二位管理員登入(先登入建本地列,再授 admin),看得到第一位的查詢
@@ -462,7 +456,7 @@ def test_admins_see_each_others_queries_without_bodies(app_client_bootstrap, db_
     db_session.commit()
     page = http.get("/inbox/admin/messages/audit")
     assert page.status_code == 200
-    assert "&lt;b&gt;REASON-9a&lt;/b&gt;" in page.text, "事由要顯示,而且跳脫"
+    assert re.search(r"\d{2}:\d{2} 管理員 u-me 查閱", page.text), "事由(T55 自動寫)要顯示"
     assert "u-me" in page.text, "操作者以名冊帳號顯示"
     assert "SUBJ-SENTINEL-9a" not in page.text and "BODY-SENTINEL-9a" not in page.text, "🔴 稽核檢視出現了內容"
     assert page.headers.get("cache-control") == "no-store"
@@ -483,10 +477,10 @@ def test_entry_link_only_for_admin(app_client_bootstrap, db_session):
 
 
 def test_search_page_states_the_rules(app_client_bootstrap, db_session):
-    """表單頁明寫:事由必填、每次查詢留紀錄、所有管理員看得到。"""
+    """表單頁明寫:每次查詢自動留紀錄、所有管理員看得到(T55 起不再要求事由)。"""
     http, _tok = _admin(app_client_bootstrap, db_session)
     page = http.get("/inbox/admin/messages")
     assert page.status_code == 200
-    for must in ("事由", "稽核", "所有管理員"):
+    for must in ("自動", "稽核", "所有管理員"):
         assert must in page.text
     assert page.headers.get("cache-control") == "no-store"

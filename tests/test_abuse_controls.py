@@ -250,7 +250,8 @@ def test_rejected_queries_do_not_use_up_the_quota(app_client_bootstrap, db_sessi
     """400 的查詢沒有稽核列 → 不佔額度(與寄信額度 T16a 同一個規則)。"""
     http, tok = _admin(app_client_bootstrap, db_session)
     _seed_audits(db_session, 29)
-    assert http.post(SEARCH, data=_qform(tok, reason="短")).status_code == 400
+    # T55:事由改自動寫,不再有「事由太短 → 400」;改用缺期間當第一種被拒
+    assert http.post(SEARCH, data=_qform(tok, date_from="")).status_code == 400
     # ⚠ 不用 NOBODY:UUID 形狀的值原樣當 sub 查(名冊已沒有的人也要查得到,T16f),不會 400
     assert http.post(SEARCH, data=_qform(tok, recipient="u-nobody")).status_code == 400
     assert http.post(SEARCH, data=_qform(tok)).status_code == 200, "前兩次被拒的不算"

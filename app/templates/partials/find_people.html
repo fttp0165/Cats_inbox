@@ -37,8 +37,9 @@
               <input type="hidden" name="recipient" value="{{ p.sub }}">
               <label class="form-label visually-hidden" for="body-{{ loop.index }}">內容</label>
               <textarea class="form-control" id="body-{{ loop.index }}" name="body" rows="4"
-                        maxlength="{{ body_max }}" required placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+                        maxlength="{{ body_max }}" required data-enter-send placeholder="純文字,最多 {{ body_max }} 字"></textarea>
               <div class="form-actions">
+                <p class="enter-hint">Enter 送出,Shift+Enter 換行</p>
                 <button class="btn btn-brand" type="submit">送出</button>
               </div>
             </form>
@@ -51,3 +52,5 @@
     {% endif %}
   {% endif %}
 {% endif %}
+{# T54:Enter 送出。腳本帶這一次回應的 CSP nonce(main.py 的 script-src 只放行它)#}
+<script src="{{ base_path }}/assets/chat.js" nonce="{{ request.state.csp_nonce }}" defer></script>
