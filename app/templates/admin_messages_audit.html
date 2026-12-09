@@ -6,6 +6,7 @@
    ⚠ 本頁唯讀:沒有任何表單(稽核紀錄不能修改或刪除)。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
+{% from "partials/person_label.html" import name_only %}
 {% block title %}查詢紀錄{% endblock %}
 {% block main_class %}page-wide{% endblock %}
 {% block content %}
@@ -46,13 +47,23 @@
             <td class="audit-reason">{{ r.reason }}</td>
             <td class="audit-criteria">
               {% set c = r.criteria %}
-              {% if c.sender %}<div>寄件人:{{ c.sender }}</div>{% endif %}
-              {% if c.recipient %}<div>收件人:{{ c.recipient }}</div>{% endif %}
-              {% if c.keyword %}<div>關鍵字:{{ c.keyword }}</div>{% endif %}
-              <div>類別:{{ categories.get(c.category, c.category) }}</div>
-              <div>期間:{{ c.date_from }} ~ {{ c.date_to }}</div>
+              {# T39:三種形狀。未知形狀(日後新增而本模板沒跟上)照舊列條件欄位,不會整列消失 #}
+              {% if r.view == "partners" %}
+                <div>看了 {{ name_only(r.user_label, c.user) }} 的對談對象</div>
+              {% elif r.view == "thread" and c.peer == "system" %}
+                <div>看了 {{ name_only(r.user_label, c.user) }} 的系統通知{% if c.before %}(更早){% endif %}</div>
+              {% elif r.view == "thread" %}
+                <div>看了 {{ name_only(r.user_label, c.user) }} 與 {{ name_only(r.peer_label, c.peer) }} 的對話{% if c.before %}(更早){% endif %}</div>
+              {% else %}
+                {% if r.view == "search" %}<div class="text-muted">條件查詢</div>{% endif %}
+                {% if c.sender %}<div>寄件人:{{ c.sender }}</div>{% endif %}
+                {% if c.recipient %}<div>收件人:{{ c.recipient }}</div>{% endif %}
+                {% if c.keyword %}<div>關鍵字:{{ c.keyword }}</div>{% endif %}
+                {% if c.category %}<div>類別:{{ categories.get(c.category, c.category) }}</div>{% endif %}
+                {% if c.date_from %}<div>期間:{{ c.date_from }} ~ {{ c.date_to }}</div>{% endif %}
+              {% endif %}
             </td>
-            <td class="text-nowrap">{{ r.result_count }}</td>
+            <td class="text-nowrap">{{ r.result_count }}{% if r.view == "partners" %} 個對象{% endif %}</td>
           </tr>
         {% endfor %}
         </tbody>

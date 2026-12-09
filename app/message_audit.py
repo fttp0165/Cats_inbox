@@ -17,9 +17,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+import uuid
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.direct import _INVISIBLE, RateLimited, _like_escape, lock_quota, strip_invisible, validate_query
@@ -160,26 +161,32 @@ def _labels(session: Session, subs: set[str]) -> dict[str, dict]:
     if not subs:
         return {}
     rows = session.execute(
-        select(DirectoryPerson.sub, DirectoryPerson.username, DirectoryPerson.name_zh)
+        select(DirectoryPerson.sub, DirectoryPerson.username, DirectoryPerson.name_zh,
+               DirectoryPerson.org_label, DirectoryPerson.enabled)
         .where(DirectoryPerson.sub.in_(subs))).all()
+    # T39:多帶部門與停用狀態(對談對象清單要顯示);只用於顯示,不當鍵、不做授權判斷
     return {r.sub: {"username": strip_invisible(r.username or ""),
-                    "name_zh": strip_invisible(r.name_zh or "")} for r in rows}
+                    "name_zh": strip_invisible(r.name_zh or ""),
+                    "org_label": strip_invisible(r.org_label or ""),
+                    "enabled": r.enabled is not False} for r in rows}
 
 
-def record_query(session: Session, *, actor_sub: str, c: Criteria, sender_sub, recipient_sub,
-                 shown_ids: list[str]) -> MessageQueryAudit:
-    """寫一列稽核並 flush。🔴 本函式是 `app/` 裡**唯一**構造 `MessageQueryAudit` 的地方(源碼守門)。"""
+def record_query(session: Session, *, actor_sub: str, reason: str, criteria: dict,
+                 shown_ids: list[str], result_count: int | None = None) -> MessageQueryAudit:
+    """寫一列稽核並 flush。🔴 本函式是 `app/` 裡**唯一**構造 `MessageQueryAudit` 的地方(源碼守門)。
+
+    參數: reason — 已驗證的事由;criteria — 這次查詢的條件(JSON;三種形狀見 `search_and_record`、
+          `partners_and_record`、`thread_and_record`);shown_ids — 畫面上出現的訊息 id(依畫面順序);
+          result_count — 預設 = `len(shown_ids)`;對談對象清單那一步傳「列出幾個對象」(T39)
+    副作用: INSERT 一列 `message_query_audit`(flush;失敗就拋出,呼叫端拿不到結果)
+    ⚠ T39 起改收 `criteria` dict(原本收 `Criteria` 物件):三種查詢共用同一個構造點,源碼守門不必放寬。
+    """
     row = MessageQueryAudit(
         actor_sub=actor_sub,
         queried_at=datetime.now(timezone.utc),
-        reason=c.reason,
-        criteria={
-            "sender": c.sender_raw, "sender_sub": sender_sub,
-            "recipient": c.recipient_raw, "recipient_sub": recipient_sub,
-            "keyword": c.keyword, "category": c.category,
-            "date_from": c.date_from.isoformat(), "date_to": c.date_to.isoformat(),
-        },
-        result_count=len(shown_ids),
+        reason=reason,
+        criteria=dict(criteria),
+        result_count=len(shown_ids) if result_count is None else result_count,
         message_ids=list(shown_ids),
     )
     session.add(row)
@@ -243,8 +250,12 @@ def search_and_record(session: Session, *, actor_sub: str, c: Criteria) -> tuple
     rows = rows[:RESULT_LIMIT]
 
     shown = [str(m.id) for m in rows]
-    record_query(session, actor_sub=actor_sub, c=c, sender_sub=sender_sub,
-                 recipient_sub=recipient_sub, shown_ids=shown)
+    record_query(session, actor_sub=actor_sub, reason=c.reason, shown_ids=shown, criteria={
+        "sender": c.sender_raw, "sender_sub": sender_sub,
+        "recipient": c.recipient_raw, "recipient_sub": recipient_sub,
+        "keyword": c.keyword, "category": c.category,
+        "date_from": c.date_from.isoformat(), "date_to": c.date_to.isoformat(),
+    })
 
     labels = _labels(session, {m.recipient_sub for m in rows} | {m.sender_sub for m in rows if m.sender_sub})
     results = [{
@@ -265,6 +276,143 @@ def search_and_record(session: Session, *, actor_sub: str, c: Criteria) -> tuple
     return results, more
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# T39:人 → 對談對象 → 對話(Q-20261209-1051;計畫書 `docs/plans/管理員訊息查詢改版計畫書.md` v1.1)
+# ═══════════════════════════════════════════════════════════════════════
+PEER_SYSTEM = "system"       # 對談對象清單裡「系統通知」那一列的值(不會與 sub 撞:sub 是 UUID / 識別字)
+
+
+def _required_person(text: str | None) -> str:
+    """使用者 / 對談對象欄位:必填(空白 → 400 `bad_request`),其餘規則同寄件人欄位。"""
+    t = _person_field(text)
+    if not t:
+        raise BadRequest("bad_request", "請選一個人")
+    return t
+
+
+def validate_step(*, reason, user, peer=None, before=None, need_peer: bool = False):
+    """驗證 T39 一個步驟的表單(不碰資料庫)。任何一項不合格 → 400,**不查、不寫稽核**。
+
+    回傳: (reason, user_raw, peer_raw, before_uuid | None)
+    順序:事由 → 人 → 游標(同 `validate_criteria`:沒有事由的查詢連條件都不該被看)。
+    """
+    r = validate_reason(reason)
+    u = _required_person(user)
+    p = _required_person(peer) if need_peer else None
+    cursor = None
+    if need_peer and (before or "").strip():
+        try:
+            cursor = uuid.UUID((before or "").strip())
+        except ValueError:
+            raise BadRequest("bad_request", "游標不正確") from None
+    return r, u, p, cursor
+
+
+def _resolve_required(session: Session, raw: str) -> str:
+    """`resolve_person` 的必填版(呼叫前已驗過非空)。"""
+    sub = resolve_person(session, raw)
+    assert sub is not None          # _required_person 已擋掉空字串
+    return sub
+
+
+def _conversation(user: str, peer: str):
+    """兩人之間的私訊(雙向),或 `peer=system` 時此人收到的系統通知。公告不算(全員看得到)。"""
+    if peer == PEER_SYSTEM:
+        return and_(Message.category == CATEGORY_SYSTEM, Message.recipient_sub == user)
+    return and_(Message.category == CATEGORY_DIRECT,
+                or_(and_(Message.sender_sub == user, Message.recipient_sub == peer),
+                    and_(Message.sender_sub == peer, Message.recipient_sub == user)))
+
+
+def partners_and_record(session: Session, *, actor_sub: str, reason: str, user_raw: str) -> tuple[str, list[dict]]:
+    """對談對象清單 + 寫稽核(同一個交易)。
+
+    回傳: (user_sub, rows) —— rows 依最後往來時間新到舊;最後一列是「系統通知」(有才列)。
+          每列 {"peer", "label", "count", "last_at"};**不含任何主旨或內文**
+    副作用: INSERT 一列稽核(`criteria={"view":"partners","user":sub}`、`message_ids=[]`、
+            `result_count`=列出幾個對象);log `messages_queried`(sub + 筆數)
+    錯誤: 429(速率)→ 400 `unknown_person` —— 都**不查、不寫稽核**
+
+    🔴 這一步也算一次查詢:它揭露了「誰跟誰有往來」(計畫書 §2)。
+    """
+    check_query_rate(session, actor_sub=actor_sub)
+    user = _resolve_required(session, user_raw)
+
+    # 對方 = 這則私訊裡不是 user 的那一邊
+    other = case((Message.sender_sub == user, Message.recipient_sub), else_=Message.sender_sub).label("peer")
+    last_at = func.max(Message.created_at).label("last_at")
+    pairs = session.execute(
+        select(other, func.count(Message.id).label("n"), last_at)
+        .where(Message.category == CATEGORY_DIRECT,
+               or_(Message.sender_sub == user, Message.recipient_sub == user))
+        .group_by(other)
+        .order_by(last_at.desc(), other)).all()
+    sys_n, sys_at = session.execute(
+        select(func.count(Message.id), func.max(Message.created_at))
+        .where(Message.category == CATEGORY_SYSTEM, Message.recipient_sub == user)).one()
+
+    labels = _labels(session, {p.peer for p in pairs} | {user})
+    rows = [{"peer": p.peer, "label": labels.get(p.peer), "count": int(p.n), "last_at": p.last_at}
+            for p in pairs]
+    if sys_n:
+        rows.append({"peer": PEER_SYSTEM, "label": None, "count": int(sys_n), "last_at": sys_at})
+
+    # 🔴 先寫稽核、再回結果(flush 失敗就拋出,呼叫端拿不到 rows)
+    record_query(session, actor_sub=actor_sub, reason=reason, shown_ids=[], result_count=len(rows),
+                 criteria={"view": "partners", "user": user})
+    log_event("messages_queried", sub=actor_sub, result_count=len(rows))
+    return user, rows
+
+
+def thread_and_record(session: Session, *, actor_sub: str, reason: str, user_raw: str, peer_raw: str,
+                      before: uuid.UUID | None) -> dict:
+    """兩人之間的對話(或此人的系統通知)一頁 + 寫稽核(同一個交易)。
+
+    回傳: {"user", "peer", "messages"(舊到新,最多 50), "older"(還有更早的 → True), "labels"}
+    副作用: INSERT 一列稽核(`criteria={"view":"thread","user","peer","before"}`、`message_ids`=這一頁);
+            log `messages_queried`(sub + 筆數)
+    錯誤: 429 → 400 `unknown_person` → 400 `bad_request`(游標不屬於這段對話)—— 都**不查內容、不寫稽核**
+
+    🔴 游標 = 上一頁最舊那則的 id;以 (created_at, id) 嚴格小於它往前翻 —— 同一時刻的多則以 id 決勝
+       (與 `open_thread` 同一個排序鍵),所以換頁不重複、不漏。
+    🔴 游標必須屬於**這段對話**:否則等於拿任意 id 去探別人訊息的時間點。
+    """
+    check_query_rate(session, actor_sub=actor_sub)
+    user = _resolve_required(session, user_raw)
+    peer = PEER_SYSTEM if peer_raw == PEER_SYSTEM else _resolve_required(session, peer_raw)
+    cond = _conversation(user, peer)
+
+    q = select(Message).where(cond)
+    if before is not None:
+        anchor = session.execute(
+            select(Message.created_at, Message.id).where(cond, Message.id == before)).first()
+        if anchor is None:
+            raise BadRequest("bad_request", "游標不正確")
+        q = q.where(or_(Message.created_at < anchor.created_at,
+                        and_(Message.created_at == anchor.created_at, Message.id < anchor.id)))
+    newest = list(session.scalars(q.order_by(Message.created_at.desc(), Message.id.desc())
+                                  .limit(RESULT_LIMIT + 1)))
+    older = len(newest) > RESULT_LIMIT
+    page = list(reversed(newest[:RESULT_LIMIT]))          # 舊 → 新(與對話頁一致)
+    shown = [str(m.id) for m in page]
+
+    # 🔴 先寫稽核、再回結果
+    record_query(session, actor_sub=actor_sub, reason=reason, shown_ids=shown,
+                 criteria={"view": "thread", "user": user, "peer": peer,
+                           "before": str(before) if before else None})
+    log_event("messages_queried", sub=actor_sub, result_count=len(shown))
+
+    subs = {user} | ({peer} if peer != PEER_SYSTEM else set())
+    labels = _labels(session, subs)
+    messages = [{
+        "id": str(m.id), "created_at": m.created_at, "sender_sub": m.sender_sub,
+        "source_app": m.source_app, "recipient_sub": m.recipient_sub,
+        "subject": m.subject, "body": m.body,
+        "mine": m.sender_sub == user,              # 畫面上以「此人」為視角:他寄出的靠右
+    } for m in page]
+    return {"user": user, "peer": peer, "messages": messages, "older": older, "labels": labels}
+
+
 def list_audit(session: Session) -> tuple[list[dict], bool]:
     """稽核檢視:新到舊,最多 200 筆。**不含內文**(只有條件、事由與筆數)。
 
@@ -275,14 +423,25 @@ def list_audit(session: Session) -> tuple[list[dict], bool]:
         .limit(AUDIT_LIST_LIMIT + 1)))
     more = len(audits) > AUDIT_LIST_LIMIT
     audits = audits[:AUDIT_LIST_LIMIT]
-    labels = _labels(session, {a.actor_sub for a in audits})
-    out = [{
-        "queried_at": a.queried_at,
-        "actor_sub": a.actor_sub,
-        "actor": labels.get(a.actor_sub),
-        "reason": a.reason,
-        "criteria": dict(a.criteria or {}),
-        "result_count": a.result_count,
-    } for a in audits]
+    # T39:對談對象 / 對話兩種形狀要顯示「看了誰」—— 把條件裡的 user / peer 也換成名冊標籤
+    subs = {a.actor_sub for a in audits}
+    for a in audits:
+        c = a.criteria or {}
+        subs.update(v for k in ("user", "peer") if isinstance(v := c.get(k), str) and v != PEER_SYSTEM)
+    labels = _labels(session, subs)
+    out = []
+    for a in audits:
+        c = dict(a.criteria or {})
+        out.append({
+            "queried_at": a.queried_at,
+            "actor_sub": a.actor_sub,
+            "actor": labels.get(a.actor_sub),
+            "reason": a.reason,
+            "criteria": c,
+            "view": c.get("view") or "search",
+            "user_label": labels.get(c.get("user")) if isinstance(c.get("user"), str) else None,
+            "peer_label": labels.get(c.get("peer")) if isinstance(c.get("peer"), str) else None,
+            "result_count": a.result_count,
+        })
     session.expunge_all()
     return out, more

@@ -1,0 +1,68 @@
+{# 訊息查詢 第二步:對談對象清單(T39;Q-20261209-1051)。需 `audit_messages`(只有 admin)。
+
+   🔴 進到這一頁 = 已寫一列稽核(「看了 X 的對談對象」)。這一頁**只有對象、則數、最後往來時間**,
+      沒有任何主旨或內文 —— 內文在下一步,下一步再寫一列稽核。
+   🔴 每一顆按鈕都是帶著**同一個事由**的 POST(隱藏欄位);事由、人都不進網址。
+   🔴 每一列帶 `data-peer` / `data-count`:測試以它比對對象與則數。
+   ⚠ 零 JS;每個 `<form>` 都帶 csrf_token。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% from "partials/person_label.html" import person, name_only %}
+{% block title %}訊息查詢 · 對談對象{% endblock %}
+{% block main_class %}page-wide{% endblock %}
+{% block content %}
+
+  <header class="page-head">
+    <div>
+      <h1 class="page-title">{{ name_only(user_label, user_sub) }} 的對談對象</h1>
+      <p class="page-sub"><span>{{ person(user_label, user_sub) }}</span>{% if user_label and user_label.org_label %}<span>{{ user_label.org_label }}</span>{% endif %}</p>
+    </div>
+    <div class="head-actions">
+      <form method="post" action="{{ base_path }}/admin/messages">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="reason" value="{{ reason }}">
+        <button class="btn btn-sm btn-outline-secondary btn-ghost" type="submit">← 換一個人</button>
+      </form>
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages/audit">查詢紀錄</a>
+    </div>
+  </header>
+
+  <div class="note note-quiet mb-3">
+    {{ icons.icon("info", 16) }}
+    <span>這一次查看已記入稽核紀錄。事由:<span class="audit-reason">{{ reason }}</span></span>
+  </div>
+
+  {% if rows %}
+  <form method="post" action="{{ base_path }}/admin/messages/thread">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="reason" value="{{ reason }}">
+    <input type="hidden" name="user" value="{{ user_sub }}">
+    <div class="table-card">
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead><tr><th>對談對象</th><th>部門</th><th class="text-end">則數</th><th>最後往來</th><th></th></tr></thead>
+          <tbody>
+          {% for r in rows %}
+            <tr data-peer="{{ r.peer }}" data-count="{{ r.count }}">
+              {% if r.peer == peer_system %}
+                <td><strong>系統通知</strong>(各系統發給此人的通知)</td>
+                <td>—</td>
+              {% else %}
+                <td>{{ person(r.label, r.peer) }}{% if r.label and not r.label.enabled %} <span class="pill">已停用</span>{% endif %}</td>
+                <td>{{ (r.label.org_label if r.label else '') or '—' }}</td>
+              {% endif %}
+              <td class="text-end">{{ r.count }}</td>
+              <td class="text-nowrap">{{ r.last_at|taipei }}</td>
+              <td class="text-end"><button class="btn btn-sm btn-outline-secondary" type="submit" name="peer" value="{{ r.peer }}">看對話</button></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </form>
+  {% else %}
+    <p class="empty-hint">此人沒有任何私訊往來,也沒有收過系統通知。</p>
+  {% endif %}
+
+{% endblock %}

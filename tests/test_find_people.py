@@ -371,11 +371,14 @@ def test_query_never_reaches_logs_or_urls(app_client, db_session, capsys):
 # 驗收 10:導覽列「寫信」只給有 send_message 的人
 # ═══════════════════════════════════════════════════════════════════
 def test_nav_shows_compose_only_with_sender(app_client, db_session):
+    """T40(Q-20261209-1139)起寫信的入口是對話頁左欄的「寫信」鈕(導覽列已併入「對話」);
+    原本驗的是導覽列,需求改了,改驗新入口 —— 「只有 sender 看得到」這條規則不變。"""
     http = _sender(app_client, db_session)
-    assert 'href="/inbox/t/new"' in http.get("/inbox/").text
+    assert 'href="/inbox/t/new"' in http.get("/inbox/t/").text
 
 
 def test_nav_hides_compose_from_reader(app_client, db_session):
     http, transport = app_client
     _login(http, transport)
     assert 'href="/inbox/t/new"' not in http.get("/inbox/").text
+    assert 'href="/inbox/t/new"' not in http.get("/inbox/t/").text

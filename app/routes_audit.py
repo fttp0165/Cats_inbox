@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""管理員訊息查詢的三個頁面(T16f;憲法 v1.12 A.3 唯一例外;M6 計畫書 v1.2 §3.7)。
+"""管理員訊息查詢的頁面(T16f;T39 改版;憲法 v1.12 A.3 唯一例外;M6 計畫書 v1.2 §3.7)。
 
-用途: 表單頁、查詢結果頁、稽核檢視頁。規則全在 `app/message_audit.py`;
-      這裡只做「能力 → CSRF → 驗證 → 呼叫資料層 → 算繪」。
-副作用: 查詢結果頁寫一列稽核(經 `message_audit.search_and_record`)。
+用途: T39 起入口是三步 —— 使用者列表 → 對談對象清單 → 對話紀錄(Q-20261209-1051 選 A);
+      原本的條件表單收進「進階查詢」(`/admin/messages/advanced`,查詢仍送 `/admin/messages/search`);
+      另有稽核檢視頁。規則全在 `app/message_audit.py`;這裡只做「能力 → CSRF → 驗證 → 呼叫資料層 → 算繪」。
+副作用: 對談對象清單、對話紀錄、條件查詢各寫一列稽核;使用者列表**不寫**(它只有名冊,角色後台本來就看得到)。
+
+🔴 T39 的事由:每一步都是**帶著事由的 POST**(隱藏欄位),伺服器每一步重新驗證 —— 管理員只打一次字,
+   但每一次查詢都有事由(A.3 ①)。伺服器上不存「這次查閱的事由」。
 
 🔴 相依順序:能力(401 / 403)→ CSRF(403)→ 驗證(400)。能力在 CSRF 之前:
    沒有權限的人拿到的是「找管理員開通」,不是「頁面過期」(同 T26 的名冊寫入)。
@@ -15,13 +19,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse
 
 from app import message_audit as ma
 from app.authz import CAP_AUDIT_MESSAGES, require_capability
 from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
+from app.direct import validate_query
+from app.models import AppUser, DirectoryPerson
 from app.templating import TAIPEI, make_templates, nav_context
 
 
@@ -57,9 +63,101 @@ def build_audit_router(*, settings) -> APIRouter:
         return {"categories": ma.CATEGORIES, "limit": ma.RESULT_LIMIT, "span_max": ma.SPAN_MAX_DAYS,
                 "reason_min": ma.REASON_MIN, "reason_max": ma.REASON_MAX}
 
+    def _people_page(request: Request, roles, *, q: str, dept: str, reason: str):
+        """使用者列表(T39 第一步)。只有名冊資料:不查訊息、不寫稽核。
+
+        🔴 列表上**不顯示**「此人有幾則訊息」—— 那是訊息資訊,要帶事由才能看(計畫書 §3)。
+        ⚠ 已停用的人照樣列出(標「已停用」):離職者的訊息往往正是要查的;角色後台不列他們是因為不能再授角色。
+        """
+        from app.routes_admin import _dept_options, _in_dept, _known_depts, _merge_people
+
+        query = validate_query(q)                       # ≤ 64 字、拒控制 / 不可見字元(同找人)
+        with session_scope() as db:
+            people = {p.sub: p for p in db.query(DirectoryPerson).all()}
+            users = {u.sub: u for u in db.query(AppUser).all()}
+            rows = _merge_people(people, users)
+            db.expunge_all()
+        known = _known_depts(r["org_label"] for r in rows)
+        dept = dept if dept in known else ""
+        dept_options = _dept_options(rows)
+        if dept:
+            rows = [r for r in rows if _in_dept(r, dept)]
+        if query:
+            needle = query.lower()
+            rows = [r for r in rows if any(needle in (v or "").lower()
+                                           for v in (r["username"], r["name_zh"], r["name"], r["sub"]))]
+        return _page(request, roles, "admin_messages_people.html", rows=rows, q=query, dept=dept,
+                     dept_options=dept_options, reason=reason[: ma.REASON_MAX], **_common())
+
     @router.get("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
+    def people_page(request: Request, q: str = Query(""), dept: str = Query(""),
+                    identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):
+        """使用者列表(T39;不查訊息、不寫稽核)。
+
+        參數: q — 帳號 / 姓名 / sub 片段;dept — 部門(選上層含下層;未知值 = 全部)
+        錯誤: 未登入 401;沒有 `audit_messages`(非 admin)403;q 不合格 400
+        ⚠ q、dept 在網址 query 上:它們是名冊條件(角色後台同樣以 query 帶部門),不是訊息查詢條件;
+          存取紀錄只記路徑(T21),不會進 log。
+        """
+        _sub, roles = identity
+        return _people_page(request, roles, q=q, dept=dept, reason="")
+
+    @router.post("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
+    def people_page_with_reason(request: Request,
+                                identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
+                                _csrf=Depends(require_csrf),
+                                reason: str = Form(default="")):
+        """從對談對象 / 對話頁「換一個人」:同一張列表,事由預先帶入(不進網址)。
+
+        🔴 不查訊息、不寫稽核;事由**不驗證**(這裡只是把字放回欄位,真正送出時才驗),
+           只截到上限長度,輸出一律跳脫。
+        """
+        _sub, roles = identity
+        return _people_page(request, roles, q="", dept="", reason=(reason or "").strip())
+
+    @router.post("/admin/messages/user", response_class=HTMLResponse, include_in_schema=False)
+    def partners_page(request: Request,
+                      identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
+                      _csrf=Depends(require_csrf),
+                      reason: str = Form(default=""),
+                      user: str = Form(default="")):
+        """對談對象清單(T39 第二步)。
+
+        回傳: 200 HTML(對象、則數、最後往來時間;**沒有任何主旨或內文**)
+        副作用: INSERT 一列稽核;log `messages_queried`(sub + 筆數)
+        錯誤: 401 / 403(能力、CSRF)/ 400(事由、人)/ 429 —— 🔴 都不查、不寫稽核
+        """
+        sub, roles = identity
+        r, u, _p, _b = ma.validate_step(reason=reason, user=user)
+        with session_scope() as s:
+            user_sub, rows = ma.partners_and_record(s, actor_sub=sub, reason=r, user_raw=u)
+            label = ma._labels(s, {user_sub}).get(user_sub)
+        return _page(request, roles, "admin_messages_partners.html", reason=r, user_sub=user_sub,
+                     user_label=label, rows=rows, peer_system=ma.PEER_SYSTEM)
+
+    @router.post("/admin/messages/thread", response_class=HTMLResponse, include_in_schema=False)
+    def thread_page(request: Request,
+                    identity=Depends(require_capability(CAP_AUDIT_MESSAGES)),
+                    _csrf=Depends(require_csrf),
+                    reason: str = Form(default=""),
+                    user: str = Form(default=""),
+                    peer: str = Form(default=""),
+                    before: str = Form(default="")):
+        """對話紀錄(T39 第三步):最後 50 則、舊到新;`before` = 更早 50 則的游標。
+
+        副作用: INSERT 一列稽核(每一頁一列);log `messages_queried`(sub + 筆數)
+        錯誤: 401 / 403 / 400(事由、人、游標)/ 429 —— 🔴 都不查內容、不寫稽核
+        """
+        sub, roles = identity
+        r, u, p, cursor = ma.validate_step(reason=reason, user=user, peer=peer, before=before, need_peer=True)
+        with session_scope() as s:
+            page = ma.thread_and_record(s, actor_sub=sub, reason=r, user_raw=u, peer_raw=p, before=cursor)
+        return _page(request, roles, "admin_messages_thread.html", reason=r, peer_system=ma.PEER_SYSTEM,
+                     limit=ma.RESULT_LIMIT, **page)
+
+    @router.get("/admin/messages/advanced", response_class=HTMLResponse, include_in_schema=False)
     def query_page(request: Request, identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):
-        """查詢表單(不查、不寫稽核)。
+        """進階查詢:原本的條件表單(T16f;T39 起從這裡進,不查、不寫稽核)。
 
         錯誤: 未登入 401;沒有 `audit_messages`(非 admin)403
         """
