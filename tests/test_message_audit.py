@@ -436,7 +436,8 @@ def test_query_criteria_never_reach_a_url(app_client_bootstrap, db_session):
     http, tok = _admin(app_client_bootstrap, db_session)
     r = http.post(SEARCH, data=_form(tok, recipient="Alice", keyword="KW"), follow_redirects=False)
     assert r.status_code == 200 and "location" not in r.headers
-    page = http.get("/inbox/admin/messages")
+    # T39:舊表單搬到「進階查詢」(`/advanced`);斷言內容不變,只有網址跟著搬
+    page = http.get("/inbox/admin/messages/advanced")
     assert re.search(r'<form[^>]+method="post"[^>]+action="/inbox/admin/messages/search"', page.text)
 
 

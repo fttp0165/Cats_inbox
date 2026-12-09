@@ -1,4 +1,5 @@
-{# 訊息查詢(T16f;憲法 v1.12 A.3 唯一例外;M6 計畫書 v1.2 §3.7)。需 `audit_messages`(只有 admin)。
+{# 進階查詢(T16f 的條件表單;T39 起入口改為選人,本頁收進 `/admin/messages/advanced`)。
+   憲法 v1.12 A.3 唯一例外;M6 計畫書 v1.2 §3.7。需 `audit_messages`(只有 admin)。
 
    🔴 本專案**唯一**能讀別人訊息的頁面。每一次送出都寫一列**改不掉**的稽核(誰、何時、事由、條件、看了哪幾則),
       所有管理員在「查詢紀錄」看得到彼此的查詢。頁首那段說明就是在講這件事,不得拿掉
@@ -9,16 +10,17 @@
    ⚠ 零 JS、`style="…"` 屬性會被 CSP 擋;每個 `<form>` 都帶 csrf_token。 #}
 {% extends "layout/base.html" %}
 {% import "layout/icons.html" as icons %}
-{% block title %}訊息查詢{% endblock %}
+{% block title %}進階查詢 · 訊息查詢{% endblock %}
 {% block main_class %}page-wide{% endblock %}
 {% block content %}
 
   <header class="page-head">
     <div>
-      <h1 class="page-title">訊息查詢</h1>
-      <p class="page-sub">依程序查閱任何人的訊息(含私訊內文)。</p>
+      <h1 class="page-title">進階查詢</h1>
+      <p class="page-sub">依寄件人、收件人、關鍵字、類別、期間查閱任何人的訊息(含私訊內文)。</p>
     </div>
     <div class="head-actions">
+      <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages">← 選人查詢</a>
       <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/messages/audit">查詢紀錄</a>
       <a class="btn btn-sm btn-outline-secondary btn-ghost" href="{{ base_path }}/admin/users">角色後台</a>
     </div>

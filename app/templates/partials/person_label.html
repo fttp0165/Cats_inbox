@@ -1,0 +1,9 @@
+{# 人的顯示標籤(T39):「帳號 · 中文名」,名冊沒有這個人就只顯示 sub。
+   🔴 名冊值一律預設跳脫(不得加 `|safe`);sub 一律另外顯示 —— 帳號會改名、不可當鍵(手冊 §4.2)。 #}
+{% macro person(label, sub, show_sub=true) -%}
+  {%- if label and label.username -%}{{ label.username }}{% if label.name_zh %} · {{ label.name_zh }}{% endif %}{%- endif -%}
+  {%- if show_sub %} <code class="sub-code">{{ sub }}</code>{% endif -%}
+{%- endmacro %}
+{% macro name_only(label, sub) -%}
+  {%- if label and label.username -%}{{ label.username }}{% if label.name_zh %} · {{ label.name_zh }}{% endif %}{%- else -%}{{ sub }}{%- endif -%}
+{%- endmacro %}
