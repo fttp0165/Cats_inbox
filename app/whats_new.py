@@ -36,6 +36,12 @@ from app.authz import (
 
 # cookie 名稱。屬性(Path / HttpOnly / Secure / SameSite)一律沿用 session cookie 那一組
 # (`SessionStore.cookie_kwargs`,契約 §4.10),不在這裡另訂一套。
+# T59(Q-20261209-1827-1;Benny 2026-12-09「把這個功能停用 他會卡登入」):視窗**停用**。
+# 🔴 只關顯示、不拆:說明資料、`releases_for`、「知道了」端點與 cookie 全部留著,要重開只改這一個常數。
+#    重開之前先查清楚「卡登入」的根本原因(T59 dev-log 遺留)。
+#    ⚠ 停用期間,A.3 ③「管理員可依程序查閱訊息」的告知只剩上線公告(憲法 v1.24)。
+ENABLED = False
+
 SEEN_COOKIE = "inbox_seen_version"
 # 400 天:Chrome 對 cookie 期限的上限;再長也會被截到 400 天。
 SEEN_COOKIE_MAX_AGE = 400 * 24 * 3600
@@ -255,6 +261,8 @@ def for_request(request) -> dict | None:
     ⚠ 不是 GET 的請求(表單送出後直接算繪的頁)`next` 一律回首頁:
       回到一個只收 POST 的路徑會得到 405。
     """
+    if not ENABLED:          # T59:停用中 → 每一頁都不跳
+        return None
     roles = getattr(request.state, "roles", None)
     if roles is None:
         return None

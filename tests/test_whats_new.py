@@ -63,6 +63,8 @@ def fake_releases(monkeypatch):
         _rel(PREV4, ("read_own", f"{PREV4} 的讀者條目")),
     )
     monkeypatch.setattr(whats_new, "RELEASES", data)
+    # T59:視窗預設停用;本檔 1–3 節驗的是「打開時」的行為,一律明確打開
+    monkeypatch.setattr(whats_new, "ENABLED", True)
     return data
 
 
@@ -118,6 +120,7 @@ def test_admin_sees_admin_note(app_client_bootstrap, fake_releases):
 def test_release_with_only_admin_notes_does_not_pop_for_reader(app_client, monkeypatch):
     """驗收 4:這一版只有管理員條目 → 讀者**不跳**(不是跳一個空視窗)。"""
     monkeypatch.setattr(whats_new, "RELEASES", (_rel(CUR, ADMIN_NOTE),))
+    monkeypatch.setattr(whats_new, "ENABLED", True)   # T59:驗的是打開時的過濾
     http, transport = app_client
     _login(http, transport)
     page = http.get("/inbox/").text
@@ -299,8 +302,9 @@ def test_current_version_has_whats_new_entry():
     🔴 改版號常數(第八條4)時忘了寫說明 → 這支紅,發不了版。
        零條也可以(= 「這版沒有使用者看得到的改變」),但要明寫一筆。
     """
+    # T59:停用期間不要求 —— 每版寫一筆沒人看得到的說明是白工。`ENABLED` 改回 True 時這支自動恢復守門。
     versions = [r.version for r in whats_new.RELEASES]
-    assert CUR in versions, (
+    assert (not whats_new.ENABLED) or CUR in versions, (
         f"`app/whats_new.py` 沒有 {CUR} 這一版的說明 —— 改版號時要同批寫(發版 SOP §1)"
     )
 
@@ -317,3 +321,17 @@ def test_whats_new_data_is_well_formed():
         for n in r.notes:
             assert n.capability in known, f"{r.version}:未知能力 {n.capability}"
             assert n.text.strip() and len(n.text) <= 200, n.text
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 5. T59:停用(Benny 2026-12-09「把這個功能停用 他會卡登入」;Q-20261209-1827-1)
+# ═══════════════════════════════════════════════════════════════════
+def test_t59_disabled_by_default_no_dialog_anywhere(app_client):
+    """T59:預設設定(不打開開關)下,登入後收件匣與對話頁都不跳視窗 —— 帶舊版 cookie、真的說明資料也一樣。"""
+    http, transport = app_client
+    _login(http, transport)
+    _set_seen(http, _bump(CUR, -1))
+    for path in ("/inbox/", "/inbox/t/"):
+        page = http.get(path).text
+        assert _dialog(page) is None, f"{path} 還在跳更新說明(T59 已停用)"
+        assert "whats-new-backdrop" not in page, f"{path} 還留著遮罩"
