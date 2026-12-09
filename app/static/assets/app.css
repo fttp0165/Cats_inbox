@@ -475,3 +475,8 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
   .hero-card { padding: 1.6rem 1.25rem; }
   .whats-new { top: 1rem; max-height: calc(100vh - 2rem); padding: 1.1rem 1.1rem 1rem; }
 }
+
+/* T50:對話頁左欄搜尋的「其他人」區(Q-20261209-1514-2);右欄空白對話(與還沒聊過的人) */
+.find-people { margin-top: .75rem; }
+.find-people-title { font-size: .8rem; font-weight: 600; color: var(--muted); margin: .25rem 0 .4rem; letter-spacing: .02em; }
+.chat-empty-new { flex: 1 1 auto; }

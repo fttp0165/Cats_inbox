@@ -109,15 +109,17 @@ def test_sidebar_keeps_unread_counts_and_hides_hidden_threads(app_client, db_ses
     assert 'data-unread="1"' in side and "thread-unread" in side
 
 
-def test_sidebar_has_write_button_only_for_senders(app_client, db_session):
+def test_sidebar_search_offers_finding_people_only_to_senders(app_client, db_session):
+    """T50(Q-20261209-1514-2):「寫信」鈕拿掉,找人併進搜尋 —— 只有 sender 的搜尋框寫「找人」。"""
     http, _ = _ready(app_client, db_session, sender=False)
     _grant(db_session, "reader")
     a, _b = _two_threads(db_session)
     side = _sidebar(http.get(f"/inbox/t/{a}").text)
-    assert 'href="/inbox/t/new"' not in side, "reader 沒有寫信能力,不放點了會 403 的鈕"
+    assert "/inbox/t/new" not in side and "找人" not in side, "reader 不能寄,不提找人"
     _grant(db_session, "sender")
     side = _sidebar(http.get(f"/inbox/t/{a}").text)
-    assert 'href="/inbox/t/new"' in side
+    assert "/inbox/t/new" not in side, "T50:左欄不再有寫信鈕"
+    assert "搜尋對話或找人" in side
 
 
 def test_avatar_is_first_char_of_chinese_name_else_account(app_client, db_session):

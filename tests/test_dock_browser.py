@@ -251,3 +251,47 @@ def test_full_page_is_blocked_when_framed(live, browser, db_session):
     assert frame.locator("text=對話").count() == 0, "🔴 完整頁被嵌入時不得顯示內容"
     assert authz.calls == [], "完整頁不做靜默登入"
     ctx.close()
+
+
+def test_t50_sidebar_search_finds_people_and_opens_empty_conversation(live, browser, db_session):
+    """T50(Q-20261209-1514-2):左欄搜尋 → 「其他人」→ 點人 → 右欄空白對話 → 送出第一則 → 進到對話。
+
+    Chromium 1280px(憲法 A.1:驗收只看桌面寬度)。設了 `T50_SHOT_DIR` 就存兩張截圖給人看。
+    """
+    import os
+
+    from app.repo import grant_role
+
+    origin, authz = live
+    _people(db_session)
+    grant_role(db_session, ME, "sender", granted_by="test")
+    db_session.commit()
+    authz.logged_in = True
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = ctx.new_page()
+    page.goto(f"{origin}/inbox/oidc/login")
+    page.goto(f"{origin}/inbox/t/")
+    if page.locator("dialog.whats-new[open]").count():      # 第一次登入會跳「最新消息」,先按「知道了」
+        with page.expect_navigation():
+            page.click("dialog.whats-new form.whats-new-actions button[type=submit]")
+        page.goto(f"{origin}/inbox/t/")
+    assert page.locator("aside.chat-side a.btn-brand").count() == 0, "左欄不再有寫信鈕"
+    page.fill("#chat-q", "u-peer")
+    with page.expect_navigation():
+        page.click("form.chat-search button[type=submit]")
+    people = page.locator("section.find-people a.person-row")
+    assert people.count() == 1 and "u-peer" in people.first.inner_text()
+    shots = os.environ.get("T50_SHOT_DIR")
+    if shots:
+        page.screenshot(path=os.path.join(shots, "t50_search.png"))
+    people.first.click()
+    page.wait_for_url(f"**/inbox/t/to/{PEER}")
+    assert page.locator("section.chat-main h1").inner_text().startswith("u-peer")
+    if shots:
+        page.screenshot(path=os.path.join(shots, "t50_empty_conversation.png"))
+    page.fill("section.chat-main textarea[name=body]", "第一則")
+    with page.expect_navigation():
+        page.click("section.chat-main form.reply-form button[type=submit]")
+    assert re.search(r"/inbox/t/[0-9a-f-]{36}$", page.url), page.url
+    assert page.locator("aside.chat-side a.thread-row.is-current").count() == 1, "左欄出現這一串且反白"
+    ctx.close()

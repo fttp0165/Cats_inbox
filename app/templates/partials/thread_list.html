@@ -5,7 +5,7 @@
    🔴 窗內(mode == "dock")的「通知」連到收件匣要 `target="_top"`:收件匣是完整頁(frame-ancestors 'none'),
       在窗裡打開是一片空白。
    T36:完整頁(mode == "full")多了頭像字、目前這段反白(`current_id`)、短時間(`chat_time`)、
-        搜尋沒有結果時的提示(`query`);**窗的輸出一個字不變**(`tests/test_chat_layout_t36.py` 守門)。 #}
+        搜尋沒有結果時的提示(`query`;T50 起分「有其他人 / 都沒有」);**窗的輸出一個字不變**(`tests/test_chat_layout_t36.py` 守門)。 #}
 {% set full = mode == 'full' %}
 {% import "layout/icons.html" as icons %}
 <a class="notify-row{{ ' has-unread' if notify_count else '' }}" href="{{ base_path }}/"
@@ -32,7 +32,10 @@
     {% endfor %}
   </ul>
 {% elif full and query %}
-  <p class="empty-hint">找不到符合的對話(只比對對方的帳號與姓名)。<a href="{{ list_href }}">清除搜尋</a></p>
+  {% if people %}<p class="empty-hint">沒有符合的對話。<a href="{{ list_href }}">清除搜尋</a></p>
+  {% else %}<p class="empty-hint">找不到符合的對話{% if can_send %}或人{% endif %}(只比對帳號與姓名)。<a href="{{ list_href }}">清除搜尋</a></p>{% endif %}
+{% elif full %}
+  <p class="empty-hint">還沒有任何對話。{% if can_send %}在上方搜尋帳號或姓名找人開始。{% endif %}</p>
 {% else %}
   <p class="empty-hint">還沒有任何對話。{% if can_send %}從「寫信」找人開始。{% endif %}</p>
 {% endif %}

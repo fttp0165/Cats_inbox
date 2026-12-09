@@ -85,7 +85,7 @@ class _Mode:
 
 
 FULL = _Mode("full", "/t/", "/t/", "/t/new", "/t/start",
-             "threads.html", "thread.html", "direct_new.html")
+             "threads.html", "thread.html", "")   # T50:完整頁沒有寫信頁(找人併進左欄搜尋)
 DOCK = _Mode("dock", "/dock/", "/dock/t/", "/dock/new", "/dock/start",
              "dock/threads.html", "dock/thread.html", "dock/new.html")
 
@@ -134,6 +134,7 @@ def _thread_rows(s, sub: str) -> list[dict]:
         label = labels.get(r["other_sub"])
         out.append({
             "id": str(r["id"]),
+            "other_sub": r["other_sub"],      # T50:左欄搜尋的「其他人」剔除已有對話的人
             "peer": label or r["other_sub"],
             "initial": _initial(label),
             "last_at": r["last_at"],
@@ -195,6 +196,16 @@ def build_direct_router(*, settings) -> APIRouter:
 
         # ⚠ `/t/new` 必須比 `/t/{thread_id}` 先註冊(Starlette 依註冊順序比對):
         #   否則 GET /t/new 會被當成「id = new 的對話」而回 404。
+        # T50(Q-20261209-1514-2 選 A):完整頁的寫信頁併入左欄搜尋 —— 找人兩個端點**只給窗**;
+        #   完整頁的 `GET /t/new` 改 303 回列表(在 `build_direct_router` 裡、`_register(FULL)` 之前註冊)。
+        if mode.name == "dock":
+            _register_find(mode)
+
+        _register_threads(mode)
+
+    def _register_find(mode: _Mode) -> None:
+        """找人 + 寫第一則(T16b);T50 起只有窗用。"""
+
         @router.get(mode.new_path, include_in_schema=False, response_class=HTMLResponse)
         def find_page(request: Request, identity=Depends(require_capability(CAP_SEND_MESSAGE))):
             """找人(T16b):只有查詢表單,**不列任何人**(不把整份名冊倒出來)。
@@ -224,6 +235,9 @@ def build_direct_router(*, settings) -> APIRouter:
                 people, more = direct.find_people(s, sender_sub=sub, query=query)
             return _render(request, roles, mode, mode.tpl_new, query=query, people=people, more=more,
                            limit=direct.FIND_LIMIT, body_max=direct.BODY_MAX)
+
+    def _register_threads(mode: _Mode) -> None:
+        """開對話 / 列表 / 對話 / 回覆(兩種呈現都有)。"""
 
         @router.post(mode.start_path, include_in_schema=False)
         def start(
@@ -321,6 +335,44 @@ def build_direct_router(*, settings) -> APIRouter:
                 tid = msg.thread_id
             return RedirectResponse(f"{base}{mode.thread_prefix}{tid}", status_code=303)
 
+    # ── T50:完整頁的寫信頁併入左欄(Q-20261209-1514-2 選 A)──────────────────
+    # ⚠ 兩條都必須比 `/t/{thread_id}` 先註冊(`/t/new` 會被當成 id = new)。
+    @router.get(FULL.new_path, include_in_schema=False)
+    def old_find_page():
+        """舊書籤:寫信頁已併進對話頁左欄的搜尋 → 303 回列表(不 404)。"""
+        return RedirectResponse(f"{base}{FULL.list_path}", status_code=303)
+
+    @router.get("/t/to/{peer_sub}", include_in_schema=False, response_class=HTMLResponse)
+    def to_person(peer_sub: str, request: Request,
+                  identity=Depends(require_capability(CAP_SEND_MESSAGE))):
+        """左欄「其他人」點下去:與這個人的對話。
+
+        回傳: 已有對話 → 303 到那一串;沒有且對方收得到 → 200 右欄空白對話 + 第一則的表單(送 `/t/start`)
+        副作用: 無(只讀;**打開不建立對話** —— 送出第一則才建,沿用 `direct.start_thread`)
+        錯誤: 401;沒有 `send_message` 403;沒有對話**且**收不到(停用 / 不在名冊 / 自己 / 亂打的值)→ 404
+        🔴 收不到時回 404、不顯示任何名冊資料:否則任何 sender 能拿 sub 換姓名、探某人是否離職
+           (與回覆框「對方收不到」不說原因同一條理由)。
+        ⚠ 網址帶的是 `sub`(log 本來就只記 sub);姓名只在 POST 的搜尋裡,不進 URL。
+        """
+        from sqlalchemy import select
+
+        from app.models import Thread
+        from app.validation import NotFound
+
+        sub, roles = identity
+        with session_scope() as s:
+            thread = s.scalar(select(Thread).where(Thread.pair_key == direct.pair_key(sub, peer_sub)))
+            if thread is not None and peer_sub != sub:
+                return RedirectResponse(f"{base}{FULL.thread_prefix}{thread.id}", status_code=303)
+            if not direct.can_receive(s, sender_sub=sub, recipient_sub=peer_sub):
+                raise NotFound("找不到這個人")
+            label = direct.person_labels(s, {peer_sub}).get(peer_sub) or peer_sub
+            totals = _unread_totals(s, sub)
+            rows = _thread_rows(s, sub)
+        return _render(request, roles, FULL, "thread_new.html", peer=label, peer_sub=peer_sub,
+                       threads=rows, notify_count=totals["notify"], query="", current_id="",
+                       body_max=direct.BODY_MAX)
+
     _register(FULL)
     _register(DOCK)
 
@@ -403,11 +455,18 @@ def build_direct_router(*, settings) -> APIRouter:
         """
         sub, roles = identity
         query = direct.validate_query(q)
+        people = []
         with session_scope() as s:
             rows = _thread_rows(s, sub)
             totals = _unread_totals(s, sub)
+            # T50:有 `send_message` 才找「其他人」(reader 點了也不能寄);條件同 `find_people`
+            #      (收得到信、排除自己、≤ 20 筆)。已有對話的人只列在「對話」區,不出現兩次。
+            if query and has_capability(roles, CAP_SEND_MESSAGE):
+                found, _more = direct.find_people(s, sender_sub=sub, query=query)
+                have = {r["other_sub"] for r in rows}
+                people = [p for p in found if p["sub"] not in have]
         shown = _match(rows, query) if query else rows
-        return _render(request, roles, FULL, FULL.tpl_list, threads=shown, query=query,
+        return _render(request, roles, FULL, FULL.tpl_list, threads=shown, query=query, people=people,
                        notify_count=totals["notify"], unread_total=totals["total"])
 
     @router.post("/t/{thread_id}/hide", include_in_schema=False)

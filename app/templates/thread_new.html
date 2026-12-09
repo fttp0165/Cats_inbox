@@ -1,0 +1,40 @@
+{# T50(Q-20261209-1514-2 選 A):與一個還沒聊過的人的對話 —— 左欄照常,右欄空白 + 第一則的表單。
+   由 `GET /t/to/{sub}` 算繪(已有對話時那個端點直接 303 到那一串,不會來到這裡)。
+   🔴 表單送到既有的 `/t/start`(開對話 + 第一則);**打開本頁不建立任何東西**。
+   🔴 `peer` 是名冊標示(`direct.person_labels`,已剔除不可見字元),照常跳脫。
+   ⚠ 每個 `<form>` 都帶 csrf_token;零 JS。 #}
+{% extends "layout/base.html" %}
+{% import "layout/icons.html" as icons %}
+{% block title %}與 {{ peer }} 的對話{% endblock %}
+{% block main_class %}page-chat{% endblock %}
+{% block content %}
+
+  <div class="chat" data-chat-view="thread">
+    {% include "partials/chat_side.html" %}
+    <section class="chat-main" aria-label="與 {{ peer }} 的對話">
+      <header class="page-head chat-head">
+        <div>
+          <p class="page-crumb chat-back"><a href="{{ list_href }}">{{ icons.icon("arrow", 14) }}所有對話</a></p>
+          <h1 class="page-title chat-peer">{{ peer }}</h1>
+        </div>
+      </header>
+
+      <div class="chat-empty chat-empty-new">
+        {{ icons.icon("mail", 28) }}
+        <p>還沒有與對方的對話,送出第一則就會開始。</p>
+      </div>
+
+      <form class="reply-form" method="post" action="{{ start_action }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="recipient" value="{{ peer_sub }}">
+        <label class="form-label visually-hidden" for="reply-body">第一則內容</label>
+        <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
+                  required autofocus placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+        <div class="form-actions">
+          <button class="btn btn-brand" type="submit">送出</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+{% endblock %}

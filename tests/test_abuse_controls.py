@@ -133,7 +133,8 @@ def test_every_capability_route_denies_whoever_lacks_it_and_writes_nothing(app_c
     routes = _guarded_routes(http.app)
     paths = {p for _m, p, _c, _f in routes}
     assert len(routes) >= 20, f"🔴 只列舉到 {len(routes)} 支 —— 列舉退化了?{sorted(paths)}"
-    for must in ("/inbox/dock/start", "/inbox/announcements/new", SEARCH, "/inbox/t/new"):
+    # T50:完整頁的寫信頁拿掉,點人開對話的 `/t/to/{sub}` 接手(同樣要 send_message)
+    for must in ("/inbox/dock/start", "/inbox/announcements/new", SEARCH, "/inbox/t/to/{peer_sub}"):
         assert must in paths, f"🔴 {must} 沒被列舉到"
 
     for cap in sorted({c for _m, _p, c, _f in routes}):
@@ -163,7 +164,7 @@ def test_disabled_sender_row_blocks_every_send_route(app_client, db_session):
 
     send_routes = [(m, p, f) for m, p, c, f in _guarded_routes(http.app) if c == CAP_SEND_MESSAGE]
     assert {p for _m, p, _f in send_routes} >= {
-        "/inbox/t/new", "/inbox/t/start", "/inbox/t/{thread_id}/send",
+        "/inbox/t/to/{peer_sub}", "/inbox/t/start", "/inbox/t/{thread_id}/send",
         "/inbox/dock/new", "/inbox/dock/start", "/inbox/dock/t/{thread_id}/send",
     }, sorted(p for _m, p, _f in send_routes)
     for method, path, fields in send_routes:
@@ -287,8 +288,8 @@ def test_sentinel_in_names_queries_bodies_and_reasons_never_reaches_any_log(
     def post(path, **data):
         return http.post(path, data={"csrf_token": tok, **data}, follow_redirects=False)
 
-    # 找人(完整頁 + 窗)
-    assert post("/inbox/t/new", q=S).status_code == 200
+    # 找人(完整頁左欄搜尋 —— T50 起含「其他人」—— + 窗)
+    assert post("/inbox/t/", q=S).status_code == 200
     assert post("/inbox/dock/new", q=S).status_code == 200
     # 開對話、回覆(完整頁 + 窗)
     r = post("/inbox/t/start", recipient=PEER, body=f"第一則{S}")

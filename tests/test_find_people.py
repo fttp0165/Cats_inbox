@@ -225,8 +225,8 @@ def test_reader_capabilities_are_exactly_read_own():
 def test_reader_cannot_open_find_people(app_client, db_session):
     http, transport = app_client
     _login(http, transport)
-    assert http.get("/inbox/t/new").status_code == 403
-    r = http.post("/inbox/t/new", data={"csrf_token": _token(http), "q": "王"}, follow_redirects=False)
+    assert http.get("/inbox/dock/new").status_code == 403
+    r = http.post("/inbox/dock/new", data={"csrf_token": _token(http), "q": "王"}, follow_redirects=False)
     assert r.status_code == 403
 
 
@@ -260,7 +260,8 @@ def _sender(app_client, db_session):
 
 
 def _find(http, q):
-    return http.post("/inbox/t/new", data={"csrf_token": _token(http), "q": q}, follow_redirects=False)
+    # T50:完整頁的寫信頁拿掉;找人(同一個 `find_people`、同一份 partial)留在窗的 `/dock/new`
+    return http.post("/inbox/dock/new", data={"csrf_token": _token(http), "q": q}, follow_redirects=False)
 
 
 def _subs_in(html: str) -> list[str]:
@@ -269,7 +270,7 @@ def _subs_in(html: str) -> list[str]:
 
 def test_get_find_page_has_search_form_and_no_privacy_notice_t49(app_client, db_session):
     http = _sender(app_client, db_session)
-    r = http.get("/inbox/t/new")
+    r = http.get("/inbox/dock/new")
     assert r.status_code == 200
     assert 'method="post"' in r.text and 'name="q"' in r.text
     assert "依程序查閱" not in r.text, "T49:寫信頁的提示應已拿掉(憲法 v1.20 A.3 ③)"
@@ -322,7 +323,7 @@ def test_blank_query_lists_nobody(app_client, db_session, q):
                                     ("王‮", "invalid_characters")])
 def test_bad_query_is_400(app_client, db_session, q, code):
     http = _sender(app_client, db_session)
-    r = http.post("/inbox/t/new", data={"csrf_token": _token(http), "q": q},
+    r = http.post("/inbox/dock/new", data={"csrf_token": _token(http), "q": q},
                   headers={"accept": "application/json"}, follow_redirects=False)
     assert (r.status_code, r.json()) == (400, {"error": code})
 
@@ -340,7 +341,7 @@ def test_results_strip_invisible_chars_and_escape_html(app_client, db_session):
 def test_each_result_has_a_compose_form_to_start(app_client, db_session):
     http = _sender(app_client, db_session)
     html = _find(http, "1001").text
-    form = html.split('action="/inbox/t/start"', 1)[1].split("</form>", 1)[0]
+    form = html.split('action="/inbox/dock/start"', 1)[1].split("</form>", 1)[0]
     assert f'name="recipient" value="{PEOPLE[0][0]}"' in form
     assert 'name="csrf_token" value="' + _token(http) + '"' in form
     assert 'name="body"' in form and 'maxlength="2000"' in form
@@ -371,10 +372,10 @@ def test_query_never_reaches_logs_or_urls(app_client, db_session, capsys):
 # 驗收 10:導覽列「寫信」只給有 send_message 的人
 # ═══════════════════════════════════════════════════════════════════
 def test_nav_shows_compose_only_with_sender(app_client, db_session):
-    """T40(Q-20261209-1139)起寫信的入口是對話頁左欄的「寫信」鈕(導覽列已併入「對話」);
-    原本驗的是導覽列,需求改了,改驗新入口 —— 「只有 sender 看得到」這條規則不變。"""
+    """T40(Q-20261209-1139)起寫信的入口是對話頁左欄的「寫信」鈕;T50(Q-20261209-1514-2)起再併進左欄搜尋。
+    需求改了兩次,「只有 sender 看得到找人」這條規則不變。"""
     http = _sender(app_client, db_session)
-    assert 'href="/inbox/t/new"' in http.get("/inbox/t/").text
+    assert "搜尋對話或找人" in http.get("/inbox/t/").text
 
 
 def test_nav_hides_compose_from_reader(app_client, db_session):

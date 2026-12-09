@@ -123,11 +123,10 @@ def test_nav_has_one_chat_entry_and_no_compose_t40(app_client_bootstrap, db_sess
     assert 'href="/inbox/t/new"' not in nav, "🔴 導覽列還有「寫信」"
     assert nav.count('href="/inbox/t/"') == 1 and "對話" in nav
     side = html.split('class="chat-side', 1)[1]
-    assert 'href="/inbox/t/new"' in side, "對話頁左欄要有「寫信」鈕(寫信唯一的入口)"
-
-    _html, nav = nav_of("/inbox/t/new")
+    # T50(Q-20261209-1514-2):寫信鈕與寫信頁併進左欄搜尋(搜尋結果多「其他人」)
+    assert 'href="/inbox/t/new"' not in side and "搜尋對話或找人" in side, "找人的入口是對話頁左欄的搜尋"
     active = re.findall(r'<a class="app-nav-link[^"]*is-active[^"]*" href="([^"]+)"', nav)
-    assert active == ["/inbox/t/"], f"寫信頁的導覽列應亮「對話」,實得 {active}"
+    assert active == ["/inbox/t/"], f"對話頁的導覽列應亮「對話」,實得 {active}"
 
 # ── 3. 時間顯示 ─────────────────────────────────────────────────────────────
 
