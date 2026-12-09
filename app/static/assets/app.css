@@ -367,7 +367,6 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .bubble-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .conversation-refresh { margin: .75rem 0; }
 .reply-form { margin-top: .5rem; }
-.reply-notice { margin: .4rem 0 0; font-size: .8rem; color: var(--ink-soft); display: flex; gap: .35rem; align-items: flex-start; }
 
 /* ── T36:對話頁兩欄(只有完整頁;窗的版面不動)──────────────────────────
    寬螢幕(≥ 992px):左欄 22rem(搜尋 + 列表)、右欄對話;整組固定一個畫面高,兩欄各自捲動。

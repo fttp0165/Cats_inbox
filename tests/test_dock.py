@@ -129,7 +129,7 @@ def test_dock_thread_page_links_stay_in_dock(app_client, db_session):
     assert f'href="/inbox/dock/t/{tid}"' in lst, "窗內列表連到窗內對話"
     html = http.get(f"/inbox/dock/t/{tid}").text
     assert f'action="/inbox/dock/t/{tid}/send"' in html, "窗內回覆留在窗內"
-    assert "管理員可依程序查閱訊息" in html, "🔴 寄信處的告知(A.3 ③)窗內也要有"
+    assert "依程序查閱" not in html, "T49:窗內回覆框的提示應已拿掉(憲法 v1.20 A.3 ③)"
     assert f"/inbox/t/{tid}/hide" not in html, "窗內不放隱藏(計畫段範圍)"
 
 
@@ -151,7 +151,7 @@ def test_dock_find_and_start_stay_in_dock(app_client, db_session):
     assert 'action="/inbox/dock/new"' in html
     found = http.post("/inbox/dock/new", data={"csrf_token": tok, "q": "u-peer"}).text
     assert 'action="/inbox/dock/start"' in found
-    assert "管理員可依程序查閱訊息" in found
+    assert "依程序查閱" not in found, "T49:窗內找人頁的提示應已拿掉"
     r = http.post("/inbox/dock/start", data={"csrf_token": tok, "recipient": PEER, "body": "嗨"},
                   follow_redirects=False)
     assert r.status_code == 303

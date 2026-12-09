@@ -28,7 +28,6 @@ from tests.test_direct import (
 )
 
 ME = SELF_SUB
-NOTICE = "站內信不是加密通訊,請勿傳送密碼或個資;管理員可依程序查閱訊息。"
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -176,7 +175,8 @@ def test_thread_page_reply_form_notice_check_link_and_hide(app_client, db_sessio
     tid = _seed_thread(db_session, PEER, ME)
     html = http.get(f"/inbox/t/{tid}").text
     assert f'action="/inbox/t/{tid}/send"' in html, "回覆表單"
-    assert NOTICE in html, "🔴 憲法 A.3 例外條件 ③ 的告知不得拿掉"
+    # T49(Q-20261209-1514-1 選 A,憲法 v1.20 A.3 ③):寄信處不再常駐提示;告知改由上線公告與「最新消息」
+    assert "依程序查閱" not in html and "不是加密通訊" not in html, "T49:回覆框上方的提示應已拿掉"
     # T37 起完整頁不再有「檢查新訊息」:對話區是每 5 秒自己更新的 iframe(窗裡仍有那個連結,test_dock 驗)
     assert re.search(rf'<iframe class="chat-feed" src="/inbox/dock/t/{tid}/feed\?since=\d+&amp;seen=[0-9a-f-]{{36}}#latest"', html), \
         "對話區 = 自動更新的 iframe"
@@ -251,3 +251,11 @@ def test_inbox_system_message_has_no_thread_link(app_client, db_session):
     _system_message(db_session)
     html = http.get("/inbox/").text
     assert not re.search(r'href="/inbox/t/[0-9a-f-]{36}"', html), "系統通知沒有對話"
+
+
+def test_admin_query_disclosure_stays_in_whats_new_t49():
+    """T49:頁面上的提示拿掉了,但告知沒有消失 —— 「最新消息」那一則照留(憲法 v1.20 A.3 ③ 的公告告知)。"""
+    from app import whats_new
+
+    notes = [n for rel in whats_new.RELEASES for n in rel.notes]
+    assert any("管理員可依程序查閱訊息" in n.text for n in notes), "🔴 告知從最新消息裡消失了"

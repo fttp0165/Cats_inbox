@@ -267,12 +267,12 @@ def _subs_in(html: str) -> list[str]:
     return re.findall(r'name="recipient" value="([0-9a-f-]{36})"', html)
 
 
-def test_get_find_page_has_search_form_and_privacy_notice(app_client, db_session):
+def test_get_find_page_has_search_form_and_no_privacy_notice_t49(app_client, db_session):
     http = _sender(app_client, db_session)
     r = http.get("/inbox/t/new")
     assert r.status_code == 200
     assert 'method="post"' in r.text and 'name="q"' in r.text
-    assert "管理員可依程序查閱訊息" in r.text, "🔴 憲法 A.3 例外條件 ③ 的告知不得拿掉"
+    assert "依程序查閱" not in r.text, "T49:寫信頁的提示應已拿掉(憲法 v1.20 A.3 ③)"
     assert _subs_in(r.text) == [], "GET 不列任何人(不把整份名冊倒出來)"
 
 

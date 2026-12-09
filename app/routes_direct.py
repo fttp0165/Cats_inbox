@@ -40,8 +40,10 @@ from app.models import CATEGORY_DIRECT
 from app.repo import count_unread, count_unread_announcements
 from app.templating import make_templates, nav_context
 
-# 寄信處的固定提示。後半句是憲法 v1.12 A.3 例外條件 ③ 的告知,**不得拿掉**(多支測試釘住)。
-SEND_NOTICE = "站內信不是加密通訊,請勿傳送密碼或個資;管理員可依程序查閱訊息。"
+# ⚠ T49(Q-20261209-1514-1 選 A):原本寄信處的固定提示「站內信不是加密通訊…管理員可依程序查閱訊息」已拿掉。
+#   它是憲法 A.3 例外條件 ③ 的告知;v1.20 起 ③ 改為「上線前以公告告知全體使用者」,
+#   告知留在上線公告與「最新消息」(`app/whats_new.py`,`test_admin_query_disclosure_stays_in_whats_new_t49` 釘住)。
+#   要加回來 = 修憲,不是改這裡。
 
 # ── T37:對話區自動更新(憲法 A.1 v1.16;計畫書 §3.4 ⑦)────────────────────
 # ⚠ 三個值一律在**請求當下**讀模組變數(測試以 monkeypatch 把秒數調短,Chromium 實測才跑得完)。
@@ -179,7 +181,6 @@ def build_direct_router(*, settings) -> APIRouter:
                 "start_action": base + mode.start_path,
                 "full_list_href": base + FULL.list_path,
                 "full_thread_href": base + FULL.thread_prefix,
-                "send_notice": SEND_NOTICE,
                 **ctx,
             },
             headers={"Cache-Control": "no-store"},

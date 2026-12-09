@@ -1,10 +1,10 @@
 {# 一串對話的內容 + 回覆(T16c):完整頁 `thread.html` 與窗 `dock/thread.html` 共用。
    需要:messages(舊 → 新)、peer、thread_id、thread_href、show_reply_form、peer_unavailable、
-         send_notice、csrf_token、body_max、limit。
+         csrf_token、body_max、limit。
    🔴 內文的跳脫規則在 `partials/bubbles.html`。
    🔴 回覆表單只在「我能寄 + 對方收得到」時出現;對方收不到時的那一句與 400 的文案相同,
       **不說是哪一種情況**(停用 / 不在名冊)—— 說了,對話頁就成了「查某人離職了沒」的工具。
-   🔴 寄信處的固定提示 `send_notice` 是憲法 A.3 例外條件 ③ 的告知,不得拿掉。
+   ⚠ T49:回覆框上方原本的固定提示已拿掉(憲法 v1.20 A.3 ③ 改為上線公告告知)。
    T36:完整頁把訊息包進可捲動的容器;窗不包(窗的輸出不變)。
    T37:完整頁的訊息改成同源 iframe(`dock/feed.html`,每 5 秒自己重新載入,計畫書 §3.4 ⑦),
         需要 feed_src、feed_seconds;回覆框**不進** iframe(重新載入不能把打到一半的字清掉)。
@@ -29,7 +29,6 @@
     <label class="form-label visually-hidden" for="reply-body">回覆內容</label>
     <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
               required placeholder="純文字,最多 {{ body_max }} 字"></textarea>
-    <p class="reply-notice">{{ icons.icon("info", 14) }}{{ send_notice }}</p>
     <div class="form-actions">
       <button class="btn btn-brand" type="submit">送出</button>
     </div>
