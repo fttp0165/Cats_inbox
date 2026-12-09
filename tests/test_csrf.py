@@ -317,6 +317,11 @@ def test_admin_page_has_csrf_in_every_form(app_client, db_session):
     forms = re.findall(r"<form\b.*?</form>", html, re.S)
     assert forms, "後台頁沒有任何 <form> —— 這支測試會變成空檢查"
     for form in forms:
+        # T48:GET 表單(搜尋)**反過來不得帶** token —— 帶了會進網址列、瀏覽紀錄與 Referer
+        #   (模板開頭的規矩)。只有 GET 表單豁免,所以至少還要有一張 POST 表單被驗到。
+        if re.match(r'<form\b[^>]*\bmethod="get"', form):
+            assert "csrf_token" not in form, f"🔴 GET 表單帶了 csrf_token(會進網址):{form[:160]}"
+            continue
         m = re.search(r'name="csrf_token"\s+value="([^"]*)"', form)
         assert m, f"🔴 有一個表單沒帶 csrf_token:{form[:160]}"
         # 🔴 **值也要驗,不能只驗欄位名在不在。** 突變檢查抓到的:

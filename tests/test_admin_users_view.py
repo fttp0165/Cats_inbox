@@ -404,3 +404,82 @@ def test_bulk_on_existing_local_user_logs_via_bulk(app_client_bootstrap, clock, 
     _bulk(http, [SELF_SUB], "sender")
     assert [(e["target"], e["via"]) for e in _role_events(capsys)] == [(SELF_SUB, "bulk")]
     assert "sender" in _active_roles(db_session, SELF_SUB)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# T48:搜尋(Q-20261209-1458;計畫:dev-log `2026-12-09_T48_角色後台搜尋.md`)
+# 名冊:0001 陳管理 Admin Chen(SELF)· 9001 王測試 Test Wang(P_NEW)· rf-lab(P_SHARED)· 7001 張電磁 Emc Chang(P_EMC)
+# ═══════════════════════════════════════════════════════════════════
+@pytest.mark.parametrize("q, want", [
+    ("9001", P_NEW),            # 帳號
+    ("王測", P_NEW),            # 中文名片段
+    ("test wang", P_NEW),       # 英文名,不分大小寫
+    ("rf-L", P_SHARED),         # 帳號,不分大小寫
+    (P_EMC[:13], P_EMC),        # sub 片段(管理員拿 log 裡的 sub 來找)
+])
+def test_search_matches_username_names_and_sub(app_client_bootstrap, clock, q, want):
+    http, _ = _synced(app_client_bootstrap, clock)
+    rows = _row_order(http.get("/inbox/admin/users", params={"q": q}).text)
+    assert rows == [want], (q, rows)
+
+
+def test_search_with_no_match_lists_nobody(app_client_bootstrap, clock):
+    http, _ = _synced(app_client_bootstrap, clock)
+    html = http.get("/inbox/admin/users", params={"q": "不存在的人"}).text
+    assert _row_order(html) == []
+    assert "篩選後 0 人" in html, "搜尋後標題列沒說剩幾人"
+
+
+def test_search_combines_with_filter_and_dept(app_client_bootstrap, clock):
+    """搜尋與篩選 / 部門是「且」:台北部門裡找「Chang」只剩張電磁;新竹裡找就沒有。"""
+    http, _ = _synced(app_client_bootstrap, clock)
+    assert _row_order(http.get("/inbox/admin/users", params={"q": "chang", "dept": "台北"}).text) == [P_EMC]
+    assert _row_order(http.get("/inbox/admin/users", params={"q": "chang", "dept": "新竹"}).text) == []
+
+
+def test_search_box_is_on_the_page_and_keeps_the_value(app_client_bootstrap, clock):
+    http, _ = _synced(app_client_bootstrap, clock)
+    html = http.get("/inbox/admin/users", params={"q": "王測", "dept": "新竹"}).text
+    form = re.search(r'<form[^>]*role="search"[^>]*>(.*?)</form>', html, re.S)
+    assert form, "沒有搜尋表單"
+    assert re.search(r'<input[^>]*name="q"[^>]*value="王測"', form.group(1)), "搜尋框沒有回填目前的值"
+    # 搜尋時保留目前的部門(hidden),否則按搜尋會把部門清掉
+    assert re.search(r'name="dept"[^>]*value="新竹"', form.group(1)), "搜尋表單沒帶著目前的部門"
+    assert "清除" in html
+
+
+def test_filter_and_sort_links_keep_the_search(app_client_bootstrap, clock):
+    http, _ = _synced(app_client_bootstrap, clock)
+    html = http.get("/inbox/admin/users", params={"q": "王測"}).text
+    links = [h for h in _hrefs(html) if "/admin/users?" in h and ("show=" in h or "sort=" in h)]
+    assert links and all(_query_of(h).get("q") == ["王測"] for h in links), links
+
+
+def test_role_toggle_returns_to_same_search(app_client_bootstrap, clock):
+    http, _ = _synced(app_client_bootstrap, clock)
+    view = urllib.parse.urlencode({"q": "王測", "dept": "新竹"})
+    r = http.post("/inbox/admin/users/roles", follow_redirects=False,
+                  data={"csrf_token": _csrf(http), "sub": P_NEW, "role": "reader", "enabled": "1", "view": view})
+    assert r.status_code == 303, (r.status_code, r.text[:200])
+    q = _query_of(r.headers["location"])
+    assert q.get("q") == ["王測"] and q.get("dept") == ["新竹"], r.headers["location"]
+
+
+def test_bulk_returns_to_same_search(app_client_bootstrap, clock):
+    http, _ = _synced(app_client_bootstrap, clock)
+    r = _bulk(http, [P_NEW], "reader", view=urllib.parse.urlencode({"q": "9001"}))
+    assert _query_of(r.headers["location"]).get("q") == ["9001"], r.headers["location"]
+
+
+@pytest.mark.parametrize("bad", ["x" * 65, "a​b"])
+def test_bad_search_in_view_is_dropped_not_trusted(app_client_bootstrap, clock, bad):
+    """🔴 POST 帶回的 `view` 裡不合格的 `q` 丟掉(不回錯、不原樣接到轉址)。"""
+    http, _ = _synced(app_client_bootstrap, clock)
+    r = _bulk(http, [P_NEW], "reader", view=urllib.parse.urlencode({"q": bad}))
+    assert r.status_code == 303 and "q" not in _query_of(r.headers["location"]), r.headers["location"]
+
+
+@pytest.mark.parametrize("bad", ["x" * 65, "a\x07b"])
+def test_bad_search_on_get_is_400(app_client_bootstrap, clock, bad):
+    http, _ = _synced(app_client_bootstrap, clock)
+    assert http.get("/inbox/admin/users", params={"q": bad}).status_code == 400

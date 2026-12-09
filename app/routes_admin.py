@@ -32,6 +32,7 @@ from app.authz import (
 )
 from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
+from app.direct import validate_query
 from app.models import SOURCE_LABEL_MAX, AppUser, DirectoryPerson
 from app.oidc import OidcError, log_event
 from app.s2s import SCOPE_NOTIFICATION_PUSH
@@ -207,12 +208,24 @@ def _sorted(rows: list[dict], key: str, desc: bool) -> list[dict]:
     return have + missing
 
 
-# ── T32:檢視參數(show / dept / sort / dir)────────────────────────────
-VIEW_KEYS = ("show", "dept", "sort", "dir")
+# ── T32:檢視參數(show / dept / sort / dir;T48 加 q)─────────────────────
+VIEW_KEYS = ("show", "dept", "sort", "dir", "q")
 
 
-def _clean_view(show, dept, sort, direction, known_depts: set[str]) -> dict:
-    """把四個檢視參數逐一驗過;不合法的值換成預設(不回錯:這只是畫面偏好)。"""
+def _clean_q(q) -> str:
+    """T48:POST 帶回的 `view` 裡的搜尋字串 —— 不合格(太長、控制 / 不可見字元)就**丟掉**,不回錯。
+
+    🔴 GET 的 `q` 由 `users()` 先過 `validate_query`(不合格 400);這裡是轉址用的那一份,
+       沿用 `view` 的規矩「逐鍵驗、不合法換預設」—— 按完「啟用」不該因為搜尋字串而失敗。
+    """
+    try:
+        return validate_query(q)
+    except BadRequest:
+        return ""
+
+
+def _clean_view(show, dept, sort, direction, known_depts: set[str], q: str = "") -> dict:
+    """把檢視參數逐一驗過;不合法的值換成預設(不回錯:這只是畫面偏好)。"""
     sort = sort if sort in SORT_KEYS else DEFAULT_SORT
     first = FIRST_DIR.get(sort, "asc")
     return {
@@ -220,7 +233,17 @@ def _clean_view(show, dept, sort, direction, known_depts: set[str]) -> dict:
         "dept": dept if dept in known_depts else "",
         "sort": sort,
         "dir": direction if direction in ("asc", "desc") else first,
+        "q": _clean_q(q),
     }
+
+
+def _matches(row: dict, q: str) -> bool:
+    """T48 搜尋:帳號 / 中文名 / 英文名 / sub 任一含 `q`(不分大小寫的子字串;規則同 T39 訊息查詢的找人)。
+
+    ⚠ 姓名只用來**找人**;授權照舊只看 `user_role` 的 `sub`(憲法 A.3「身分只認 sub」)。
+    """
+    needle = q.casefold()
+    return any(needle in (v or "").casefold() for v in (row["username"], row["name_zh"], row["name"], row["sub"]))
 
 
 def _view_qs(view: dict, extra: dict | None = None) -> str:
@@ -235,6 +258,8 @@ def _view_qs(view: dict, extra: dict | None = None) -> str:
         items.append(("sort", sort))
     if view.get("dir", FIRST_DIR.get(sort, "asc")) != FIRST_DIR.get(sort, "asc"):
         items.append(("dir", view["dir"]))
+    if view.get("q"):
+        items.append(("q", view["q"]))
     items += [(k, v) for k, v in (extra or {}).items() if v not in (None, "")]
     return urllib.parse.urlencode(items)
 
@@ -247,7 +272,7 @@ def _view_from_form(view: str, known_depts: set[str]) -> dict:
     """
     q = urllib.parse.parse_qs(view or "", keep_blank_values=False)
     first = {k: (q.get(k) or [""])[0] for k in VIEW_KEYS}
-    return _clean_view(first["show"], first["dept"], first["sort"], first["dir"], known_depts)
+    return _clean_view(first["show"], first["dept"], first["sort"], first["dir"], known_depts, first["q"])
 
 
 def _users_url(base_path: str, view: dict, extra: dict | None = None, anchor: str | None = None) -> str:
@@ -287,7 +312,7 @@ def build_admin_router(*, settings) -> APIRouter:
 
     @router.get("/users", response_class=HTMLResponse, include_in_schema=False)
     def users(request: Request, show: str = "all", dept: str = "", sort: str = DEFAULT_SORT,
-              direction: str = Query("", alias="dir"), select: str = "",
+              direction: str = Query("", alias="dir"), select: str = "", q: str = "",
               ok: str = "", skip: str = "", role: str = "", enabled: str = "",
               identity=Depends(require_capability(CAP_MANAGE_ROLES))):
         """所有人列表(平台名冊 ∪ 本地使用者)+ 角色開關(T26 起;原為只列登入過的人)。
@@ -295,6 +320,7 @@ def build_admin_router(*, settings) -> APIRouter:
         參數: show — 篩選(`USER_FILTERS` 之一;未知值 = 全部);
               dept — 部門(T32;選上層含下層;未知值 = 全部部門);
               sort / dir — 排序(T33;`SORT_KEYS` 之一 / asc、desc;未知值 = 預設);
+              q — 搜尋(T48;帳號 / 中文名 / 英文名 / sub 的片段;超過 64 字或含控制 / 不可見字元 → 400);
               select — `all` = 這一頁的勾選框全部打勾(T31 的「全選」,零 JS);
               ok / skip / role / enabled — 批次操作的結果(T31,由批次端點轉址帶回,只用來顯示)
         回傳: 200 HTML
@@ -307,6 +333,7 @@ def build_admin_router(*, settings) -> APIRouter:
         from app.directory import last_sync
 
         sub, roles = identity
+        query = validate_query(q)          # T48:同 T39 找人(≤ 64 字、拒控制 / 不可見字元,否則 400)
         with session_scope() as db:
             people = {p.sub: p for p in db.scalars(select_(DirectoryPerson))}
             users_by_sub = {u.sub: u for u in db.query(AppUser).all()}
@@ -315,10 +342,12 @@ def build_admin_router(*, settings) -> APIRouter:
             sync = None if run is None else {
                 "synced_at": run.synced_at, "actor_sub": run.actor_sub, "total": run.total,
             }
-        view = _clean_view(show, dept, sort, direction, _known_depts(r["org_label"] for r in all_rows))
+        view = _clean_view(show, dept, sort, direction, _known_depts(r["org_label"] for r in all_rows), query)
         shown = _filtered(all_rows, view["show"])
         dept_options = _dept_options(shown)                 # 人數依「目前篩選」算,不受已選部門影響
         rows = [r for r in shown if _in_dept(r, view["dept"])] if view["dept"] else shown
+        if view["q"]:                                       # T48:與篩選、部門是「且」
+            rows = [r for r in rows if _matches(r, view["q"])]
         rows = _sorted(rows, view["sort"], view["dir"] == "desc")
 
         base = f"{settings.base_path}/admin/users"
@@ -360,7 +389,7 @@ def build_admin_router(*, settings) -> APIRouter:
                 "disabled_total": disabled_total,
                 "show": view["show"],
                 "view": view,
-                "filtered": view["show"] != "all" or bool(view["dept"]),
+                "filtered": view["show"] != "all" or bool(view["dept"]) or bool(view["q"]),
                 "filters": USER_FILTERS,
                 "dept_options": dept_options,
                 "dept_label": ("(無部門)" if view["dept"] == DEPT_NONE else view["dept"]),

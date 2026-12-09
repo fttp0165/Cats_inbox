@@ -81,6 +81,18 @@
   </div>
   {% endif %}
 
+  {# T48 搜尋:GET 表單(同 T39 訊息查詢的找人;`q` 只進網址,存取紀錄只記路徑 —— T21)。
+     目前的篩選 / 部門 / 排序以 hidden 帶著走 —— 不帶的話按「搜尋」會把部門清掉。 #}
+  <form class="d-flex flex-wrap align-items-center gap-2 mb-2" role="search" method="get" action="{{ base_path }}/admin/users">
+    {% for k in ("show", "dept", "sort", "dir") %}{% if view[k] and not (k == "show" and view[k] == "all") %}
+    <input type="hidden" name="{{ k }}" value="{{ view[k] }}">{% endif %}{% endfor %}
+    <label class="visually-hidden" for="user-q">找人(帳號、姓名或 sub)</label>
+    <input class="form-control form-control-sm w-auto" id="user-q" name="q" type="search" maxlength="64" value="{{ view.q }}"
+           placeholder="帳號、姓名或 sub">
+    <button class="btn btn-sm btn-outline-secondary" type="submit">搜尋</button>
+    {% if view.q %}<a class="btn btn-sm btn-ghost" href="{{ href(q=None) }}">清除</a>{% endif %}
+  </form>
+
   {# 篩選:GET 連結(值都不是個資;部門名稱只進網址,存取紀錄只記路徑 —— T21) #}
   <nav class="d-flex flex-wrap align-items-start gap-2 mb-3" aria-label="篩選">
     {% for key, label in filters.items() %}
