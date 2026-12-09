@@ -430,13 +430,13 @@ def build_direct_router(*, settings) -> APIRouter:
 
     @router.get("/dock/badge", include_in_schema=False, response_class=HTMLResponse)
     def badge(request: Request, identity=Depends(current_identity)):
-        """徽章:只有一個數字(或留白)的小頁,嵌在各 App 的膠囊上。
+        """徽章:只有一個數字(或留白)的小頁,嵌在各 App 浮動窗開關的右上角(T39 起為圓形圖示)。
 
         回傳: 200 HTML;未讀總數 = 全部未讀訊息 + 未讀有效公告;0 → 空白
         副作用: 無(只讀;**不標任何東西已讀**)
         錯誤: 未登入 → 靜默登入一次;安靜期內 → 空白(`app/main.py`)
         🔴 不用 `require_capability`:沒有 `read_own`(待開通)時給空白,不給 403 頁 ——
-           徽章是膠囊上一個 20px 的框,塞不下、也不該出現一段錯誤訊息。
+           徽章是開關右上角一個 22px 的框,塞不下、也不該出現一段錯誤訊息。
         """
         sub, roles = identity
         count = 0

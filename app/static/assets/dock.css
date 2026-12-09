@@ -20,24 +20,65 @@
   color: #1b2430;
 }
 
+/* 開關:紫色圓形圖示(T39,Q-20261209-1315;照 Benny 2026-12-09 給的圖)。
+ * 🔴 **嵌入片段一字不改**:片段裡的「訊息」兩字留著,只是視覺上隱藏(`font-size: 0`);
+ *    讀屏軟體讀的本來就是 `aria-label="站內信"`。改片段的話,每個嵌入的 App(含 portal 入口首頁
+ *    逐字比對的 `portal.js`)都要跟著改;只改這個檔,各 App 下次換頁就生效。
+ * 🔴 圖示全用 CSS 畫,不用圖檔:這個檔被載進別人的頁面,`url(data:…)` 要對方 CSP 的 `img-src`
+ *    允許 `data:`,不允許就一片空白、零錯誤訊息。漸層與 `clip-path` 不是外部資源。
+ * ⚠ 圖上右上角的紅點 = 既有的未讀數徽章(下方 `.inbox-dock-badge`),**有未讀才出現**;
+ *    不把紅點畫死在圖上 —— 畫死就等於永遠說「有未讀」。 */
 .inbox-dock > summary {
   list-style: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  position: relative;
+  display: block;
   margin-left: auto;
-  width: max-content;
-  padding: 9px 14px;
-  border-radius: 999px;
-  background: #1f5fbf;
-  color: #ffffff;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 50%;
+  background: #7635ea;
+  font-size: 0;            /* 隱藏片段裡的「訊息」兩字(見上) */
+  line-height: 0;
   cursor: pointer;
   box-shadow: 0 2px 4px rgba(16, 24, 40, .10), 0 8px 24px rgba(16, 24, 40, .16);
   user-select: none;
 }
 
+.inbox-dock > summary:hover {
+  background: #6526d6;
+}
+
 .inbox-dock > summary::-webkit-details-marker {
   display: none;
+}
+
+/* 白色對話泡泡 + 三個紫點(三個點各一層 radial-gradient,最底層是白底) */
+.inbox-dock > summary::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 14px;
+  width: 30px;
+  height: 20px;
+  border-radius: 8px;
+  background:
+    radial-gradient(circle at 8px 50%, #7635ea 0 2.5px, transparent 3px),
+    radial-gradient(circle at 15px 50%, #7635ea 0 2.5px, transparent 3px),
+    radial-gradient(circle at 22px 50%, #7635ea 0 2.5px, transparent 3px),
+    #ffffff;
+}
+
+/* 泡泡左下的尾巴:一個斜切的小三角(上緣疊進泡泡 1px,接縫不露紫) */
+.inbox-dock > summary::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 33px;
+  width: 9px;
+  height: 7px;
+  background: #ffffff;
+  clip-path: polygon(0 0, 100% 0, 0 100%);
 }
 
 .inbox-dock > summary:focus-visible {
@@ -45,14 +86,17 @@
   outline-offset: 2px;
 }
 
-/* 徽章:只是看的。點它等於點膠囊(pointer-events:none),鍵盤也不會停在它上面(嵌入片段 tabindex=-1) */
+/* 徽章:圓的右上角(= 圖上的紅點)。只是看的:點它等於點開關(pointer-events:none),
+ * 鍵盤也不會停在它上面(嵌入片段 tabindex=-1)。徽章頁的數字靠右,1 位數與「99+」都貼著右上角。 */
 .inbox-dock-badge {
-  width: 36px;
-  height: 18px;
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 40px;
+  height: 22px;
   border: 0;
   background: transparent;
   pointer-events: none;
-  vertical-align: middle;
 }
 
 .inbox-dock-panel {

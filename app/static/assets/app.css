@@ -456,10 +456,16 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .dock-error { text-align: center; padding: 1.25rem .5rem; }
 .dock-error-title { font-weight: 600; display: inline-flex; gap: .35rem; align-items: center; }
 .dock-error-code { margin: .9rem 0 0; font-size: .75rem; color: var(--muted); }
-/* 徽章頁:透明背景,只有一個數字(嵌入端 iframe 約 20px 高) */
-.dock-badge-body { background: transparent; overflow: hidden; }
+/* 徽章頁:透明背景,只有一個數字(嵌入端 iframe 40×22,疊在開關圓形的右上角)。
+   T39:數字靠右(flex-end)—— iframe 的右緣對齊圓的右上角,1 位數與「99+」都貼在那裡;
+   白邊 2px 讓紅點與紫色圓底分得開(照 Benny 給的圖);18 + 2×2 = 22 剛好是 iframe 高。 */
+.dock-badge-body { background: transparent; overflow: hidden; margin: 0; display: flex; justify-content: flex-end; }
+/* 🔴 根元素也要透明:上面 `html { background: var(--bg) }` 會讓整個徽章 iframe 變成一塊淺灰方塊
+   疊在開關上(T39 截圖發現;原本的藍色膠囊上就有,只是不明顯)。:has 寫法同 feed-body。 */
+:root:has(> body.dock-badge-body) { background: transparent; }
 .badge-num {
   display: inline-block; min-width: 1.25rem; padding: 0 .35rem; border-radius: 999px;
+  border: 2px solid #fff;
   background: var(--red); color: #fff; font: 600 12px/18px system-ui, sans-serif; text-align: center;
 }
 .badge-num:empty { display: none; }

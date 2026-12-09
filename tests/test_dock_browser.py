@@ -147,8 +147,8 @@ def browser():
         b.close()
 
 
-def _page(browser, origin, *, host=HOST_PAGE):
-    ctx = browser.new_context()
+def _page(browser, origin, *, host=HOST_PAGE, scale=1):
+    ctx = browser.new_context(device_scale_factor=scale)
     page = ctx.new_page()
     page.route(f"{origin}/host.html", lambda r: r.fulfill(
         status=200, body=host, content_type="text/html; charset=utf-8",
@@ -248,4 +248,61 @@ def test_full_page_is_blocked_when_framed(live, browser, db_session):
     frame = page.frame_locator("#full")
     assert frame.locator("text=對話").count() == 0, "🔴 完整頁被嵌入時不得顯示內容"
     assert authz.calls == [], "完整頁不做靜默登入"
+    ctx.close()
+
+
+def test_toggle_is_round_icon_with_badge_on_top_right_corner(live, browser, db_session):
+    """T39 驗收 1–3(Q-20261209-1315):開關是紫色圓形圖示,未讀數徽章在圓的右上角。
+
+    🔴 嵌入片段一字不改(用的是同一份 HOST_PAGE)—— 外觀全由 dock.css 決定,
+       各 App 不必跟著改;片段裡的「訊息」兩字只是視覺上隱藏,讀屏軟體讀 `aria-label`。
+    ⚠ 只驗桌面寬度(憲法 A.1 v1.15 不做手機版)。
+    """
+    from app.repo import create_message
+
+    origin, authz = live
+    _people(db_session)
+    create_message(db_session, recipient_sub=ME, subject="系統主旨", body="系統內文", source_app="test")
+    db_session.commit()
+
+    import os
+    shot = os.environ.get("T39_SHOT_DIR")      # 截圖給人對照原圖(只在本機設定時存,2 倍解析度)
+    ctx, page, _seen = _page(browser, origin, scale=2 if shot else 1)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    authz.logged_in = True
+    page.goto(f"{origin}/host.html")
+    badge = _wait_frame(page, BADGE, "/inbox/dock/badge")
+    badge.wait_for_selector(".badge-num")
+
+    summary = page.locator("details.inbox-dock > summary")
+    s = summary.bounding_box()
+    assert abs(s["width"] - 52) < 1 and abs(s["height"] - 52) < 1, f"開關是 52×52:{s}"
+    style = summary.evaluate("""el => { const c = getComputedStyle(el);
+        return {bg: c.backgroundColor, radius: c.borderTopLeftRadius, fs: c.fontSize}; }""")
+    assert style["bg"] == "rgb(118, 53, 234)", style
+    assert style["radius"] == "50%", style
+    assert style["fs"] == "0px", "「訊息」兩字視覺上隱藏"
+    assert summary.get_attribute("aria-label") == "站內信"
+
+    # 徽章:紅色數字膠囊的右緣貼著圓的外接方框右緣、上緣高出圓的頂端(照圖上的紅點位置)
+    num = badge.locator(".badge-num").bounding_box()      # ⚠ Playwright 對 iframe 內元素回傳的已是主頁座標
+    num_right, num_top = num["x"] + num["width"], num["y"]
+    assert abs(num_right - (s["x"] + s["width"])) <= 6, f"徽章右緣貼齊圓的右緣:{num_right} vs {s}"
+    assert num_top < s["y"] + 4, f"徽章上緣在圓的頂端附近或更高:{num_top} vs {s}"
+    assert num_top + num["height"] < s["y"] + s["height"] / 2, "徽章在上半部"
+    bg = badge.evaluate("() => [getComputedStyle(document.documentElement).backgroundColor,"
+                        " getComputedStyle(document.body).backgroundColor]")
+    assert bg == ["rgba(0, 0, 0, 0)"] * 2, f"🔴 徽章 iframe 要透明,否則是一塊方塊疊在圓上:{bg}"
+
+    # 點了照樣展開 / 收合
+    summary.click()
+    _wait_frame(page, PANEL, "/inbox/dock/")
+    assert page.locator(PANEL).is_visible()
+    if shot:
+        page.screenshot(path=f"{shot}/t39_open.png")
+    summary.click()
+    assert not page.locator(PANEL).is_visible()
+    if shot:
+        page.screenshot(path=f"{shot}/t39_closed.png", clip={"x": s["x"] - 40, "y": s["y"] - 40,
+                                                            "width": s["width"] + 60, "height": s["height"] + 60})
     ctx.close()
