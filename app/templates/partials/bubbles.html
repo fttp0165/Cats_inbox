@@ -1,6 +1,8 @@
 {# 對話泡泡(舊 → 新)。T37 自 `partials/conversation.html` 抽出:窗(`dock/thread.html`)與
    完整頁的對話區(`dock/feed.html`)共用同一份。
-   需要:messages、peer;選用 read_mid(T52:這一則下方標「已讀」,沒傳就不標 —— 管理員查詢檢視不傳)。
+   需要:messages、peer、img_base(T57:圖片網址前綴 `…/t/{串}/img/`);選用 read_mid(T52:這一則下方標「已讀」,沒傳就不標 —— 管理員查詢檢視不傳)。
+   🔴 T57 圖片:`<a target=_blank rel=noopener>` 包 `<img>`,點圖在新分頁開同一個網址(原圖);
+      寬度不超過泡泡(CSS `.bubble-img`)。內文空白(只有圖)不畫空段落。
    🔴 內文是同事打的字:照常跳脫、不得加 `|safe`;換行靠 CSS `white-space: pre-wrap`,不轉 `<br>`。 #}
 <ol class="conversation">
   {% for m in messages %}
@@ -9,7 +11,10 @@
         <span class="bubble-who">{{ '你' if m.mine else peer }}</span>
         <span class="bubble-time">{{ m.created_at|taipei }}</span>
       </div>
-      <p class="bubble-body">{{ m.body }}</p>
+      {% if m.image_id %}{% set src = img_base ~ m.image_id %}
+      <a class="bubble-img-link" href="{{ src }}" target="_blank" rel="noopener"><img class="bubble-img" src="{{ src }}" alt="圖片" loading="lazy"></a>
+      {% endif %}
+      {% if m.body %}<p class="bubble-body">{{ m.body }}</p>{% endif %}
       {% if read_mid and m.id == read_mid %}<p class="bubble-read">已讀</p>{% endif %}
     </li>
   {% endfor %}

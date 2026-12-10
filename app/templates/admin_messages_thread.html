@@ -67,7 +67,11 @@
         <span class="bubble-time">{{ m.created_at|taipei }}</span>
       </div>
       {% if m.sender_sub is none %}<p class="audit-result-subject">{{ m.subject }}</p>{% endif %}
-      <p class="bubble-body">{{ m.body }}</p>
+      {# T57:圖片走管理員端點 —— 只給本次(24 小時內)查過的那幾則,不能拿 id 直接撈 #}
+      {% if m.image_id %}{% set src = base_path ~ "/admin/messages/img/" ~ m.image_id %}
+      <a class="bubble-img-link" href="{{ src }}" target="_blank" rel="noopener"><img class="bubble-img" src="{{ src }}" alt="圖片" loading="lazy"></a>
+      {% endif %}
+      {% if m.body %}<p class="bubble-body">{{ m.body }}</p>{% endif %}
     </li>
     {% endfor %}
   </ol>

@@ -474,6 +474,48 @@ def list_threads(session: Session, *, sub: str) -> list[dict]:
 
 
 
+def image_ids_for(session: Session, message_ids) -> dict[str, str]:
+    """`{message_id: image_id}`(皆為 str):這幾則裡有圖片的那幾則(T57 泡泡顯示用)。
+
+    副作用: 無(只讀;一次 `IN` 查詢,只取 id —— 🔴 不把圖片位元組讀進來,泡泡只需要網址)
+    """
+    ids = [uuid.UUID(str(m)) for m in message_ids]
+    if not ids:
+        return {}
+    rows = session.execute(select(MessageImage.message_id, MessageImage.id)
+                           .where(MessageImage.message_id.in_(ids))).all()
+    return {str(mid): str(iid) for mid, iid in rows}
+
+
+def parse_image_id(value) -> uuid.UUID:
+    """圖片 id:格式不對 = 不存在 → 404(同 `_parse_thread_id`:不讓人用狀態碼分辨)。"""
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        raise NotFound("找不到這張圖片") from None
+
+
+def thread_image(session: Session, *, thread_id, image_id, sub: str) -> MessageImage:
+    """參與者取一張對話圖片(T57;計畫書 §2.3)。
+
+    參數: thread_id、image_id — 網址上的值(未驗格式);sub — 呼叫者(取自 token)
+    回傳: MessageImage
+    副作用: 無 —— 🔴 **不標已讀**:圖片是 `<img>` 自動載入的,不代表人看到了那一則
+            (標已讀只在 `open_thread`,也就是對話真的被打開時)。
+    錯誤: 404 —— 不是參與者、圖不屬於網址上這一串、id 格式不對或不存在,**全部同一個 404**
+    🔴 先 `_thread_for`(條件同時帶 thread_id 與參與者 sub),再以 `Message.thread_id == 這一串` 取圖:
+       「圖屬於這一串」與「我在這一串」兩件事都寫在查詢條件裡,沒有「查到了但忘記比對」的路徑。
+    """
+    thread = _thread_for(session, thread_id=thread_id, sub=sub)
+    iid = parse_image_id(image_id)
+    img = session.scalar(
+        select(MessageImage).join(Message, Message.id == MessageImage.message_id)
+        .where(MessageImage.id == iid, Message.thread_id == thread.id))
+    if img is None:
+        raise NotFound("找不到這張圖片")
+    return img
+
+
 def last_messages(session: Session, *, thread_ids) -> dict:
     """每一串的最後一則:`{thread_id: {"subject", "sender_sub"}}`(T16c 對話列表的預覽)。
 

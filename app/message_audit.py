@@ -23,17 +23,26 @@ from datetime import date, datetime, time, timedelta, timezone
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.direct import _INVISIBLE, RateLimited, _like_escape, lock_quota, strip_invisible, validate_query
+from app.direct import (
+    _INVISIBLE,
+    RateLimited,
+    _like_escape,
+    image_ids_for,
+    lock_quota,
+    strip_invisible,
+    validate_query,
+)
 from app.models import (
     AUDIT_REASON_MAX,
     CATEGORY_DIRECT,
     CATEGORY_SYSTEM,
     DirectoryPerson,
     Message,
+    MessageImage,
     MessageQueryAudit,
 )
 from app.oidc import log_event
-from app.validation import _CONTROL_CHARS, BadRequest
+from app.validation import _CONTROL_CHARS, BadRequest, NotFound
 
 RESULT_LIMIT = 50            # 畫面最多幾則(超過 → 請縮小條件)
 SPAN_MAX_DAYS = 93           # 期間最長幾天(含頭含尾)
@@ -424,13 +433,49 @@ def thread_and_record(session: Session, *, actor_sub: str, reason: str, user_raw
 
     subs = {user} | ({peer} if peer != PEER_SYSTEM else set())
     labels = _labels(session, subs)
+    images = image_ids_for(session, shown)            # T57:有圖的那幾則 → 圖片 id(只取 id)
     messages = [{
         "id": str(m.id), "created_at": m.created_at, "sender_sub": m.sender_sub,
+        "image_id": images.get(str(m.id)),
         "source_app": m.source_app, "recipient_sub": m.recipient_sub,
         "subject": m.subject, "body": m.body,
         "mine": m.sender_sub == user,              # 畫面上以「此人」為視角:他寄出的靠右
     } for m in page]
     return {"user": user, "peer": peer, "messages": messages, "older": older, "labels": labels}
+
+
+# T57:管理員取圖的有效期 = 圖片回應的快取期(`Cache-Control: max-age=86400`)。
+#      查過之後 24 小時內重新整理、往回翻都看得到;超過就要再查一次(再記一列稽核)。
+AUDITED_IMAGE_WINDOW = timedelta(hours=24)
+
+
+def audited_image(session: Session, *, actor_sub: str, image_id, now: datetime | None = None) -> MessageImage:
+    """管理員取一張對話圖片(T57;計畫書 §2.4;憲法 A.3 管理員查詢例外)。
+
+    回傳: MessageImage
+    副作用: 無 —— 🔴 **不另寫稽核**:看到那一則時(對話紀錄頁)已經記過 `message_ids`,看圖是同一件事。
+    錯誤: 404 —— id 格式不對、不存在、或**這位管理員近 24 小時的稽核列裡沒有那一則**
+    🔴 只認**自己的**稽核列(`actor_sub == 我`):別的管理員查過,不等於我查過。
+    🔴 不能拿 id 直接撈:沒有對應的稽核列就沒有圖 —— 例外的節制(只增不改的稽核)才涵蓋得到每一張圖。
+    ⚠ `now` 預設真實時間,與 `record_query` 寫 `queried_at`、`check_query_rate` 算額度用同一個時鐘
+      (用 app 的 clock 會與稽核列的時間對不上)。
+    """
+    from app.direct import parse_image_id
+
+    iid = parse_image_id(image_id)
+    img = session.get(MessageImage, iid)
+    if img is None:
+        raise NotFound("找不到這張圖片")
+    mid = str(img.message_id)
+    audits = session.scalars(
+        select(MessageQueryAudit.message_ids)
+        .where(MessageQueryAudit.actor_sub == actor_sub,
+               MessageQueryAudit.queried_at > (now or datetime.now(timezone.utc)) - AUDITED_IMAGE_WINDOW))
+    # ⚠ `message_ids` 是 JSON 陣列(跨 PG / 測試環境不用 JSON 運算子),在 Python 比對;
+    #   每位管理員每小時最多 30 次查詢,24 小時內最多 720 列,不會大
+    if not any(mid in (ids or []) for ids in audits):
+        raise NotFound("找不到這張圖片")
+    return img
 
 
 def list_audit(session: Session) -> tuple[list[dict], bool]:

@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse
 
+from app import images
 from app import message_audit as ma
 from app.authz import CAP_AUDIT_MESSAGES, require_capability
 from app.csrf import csrf_token_for, require_csrf
@@ -172,6 +173,21 @@ def build_audit_router(*, settings) -> APIRouter:
             page = ma.thread_and_record(s, actor_sub=sub, reason=r, user_raw=u, peer_raw=p, before=cursor)
         return _page(request, roles, "admin_messages_thread.html", reason=r, peer_system=ma.PEER_SYSTEM,
                      limit=ma.RESULT_LIMIT, **page)
+
+    @router.get("/admin/messages/img/{image_id}", include_in_schema=False)
+    def audited_image(image_id: str,
+                      identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):
+        """對話紀錄裡的圖片(T57;計畫書 §2.4)。
+
+        回傳: 200 圖片(標頭同參與者端點,見 `images.image_response`)
+        副作用: 無 —— 🔴 不另寫稽核(看到那一則時已記過);不寫 log
+        錯誤: 401 / 403(不是 admin)/ 404(id 不對、不存在、或**我近 24 小時的稽核列裡沒有那一則**)
+        🔴 GET 不需要 CSRF:它不改任何東西,且只回「我已經查過」的內容。
+        """
+        sub, _roles = identity
+        with session_scope() as s:
+            img = ma.audited_image(s, actor_sub=sub, image_id=image_id)
+            return images.image_response(img)
 
     @router.get("/admin/messages/advanced", response_class=HTMLResponse, include_in_schema=False)
     def query_page(request: Request, identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):

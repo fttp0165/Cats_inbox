@@ -105,3 +105,29 @@ def reencode(raw: bytes) -> Processed:
         img.convert("RGB").save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True, **extra)
         ctype = "image/jpeg"
     return Processed(content_type=ctype, data=buf.getvalue(), width=img.width, height=img.height)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# T57:回應(計畫書 §2.5)—— 參與者與管理員兩支端點共用
+# ═══════════════════════════════════════════════════════════════════════
+IMAGE_CACHE_CONTROL = "private, max-age=86400, immutable"
+
+
+def image_response(img):
+    """把一張存好的圖片包成 HTTP 回應。
+
+    參數: img — `MessageImage`(呼叫方已做完權限判定)
+    回傳: fastapi `Response`
+    🔴 `Content-Type` 取**存下來的**格式(重新編碼後只會是 jpeg / png),不是上傳者說的;
+       加 `nosniff`,瀏覽器不得自己猜成別的型別。
+    🔴 `Cache-Control` 是 T23「動態回應一律 no-store」的**例外,只限這兩支**:對話區每 5 秒重新載入(T38),
+       不快取就每 5 秒重抓每一張圖。`private` 不讓中間快取留;id 不重用、內容不會變,所以 `immutable`。
+       `app/main.py` 的 middleware 只在路由**沒設**時補 no-store,所以這裡設了就保留。
+    """
+    from fastapi import Response
+
+    return Response(content=bytes(img.data), media_type=img.content_type, headers={
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline",
+        "Cache-Control": IMAGE_CACHE_CONTROL,
+    })

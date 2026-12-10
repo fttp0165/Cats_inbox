@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app import direct
+from app import direct, images
 from app.authz import CAP_READ_OWN, CAP_SEND_MESSAGE, has_capability, require_capability
 from app.csrf import csrf_token_for, require_csrf
 from app.db import session_scope
@@ -169,6 +169,16 @@ def _read_mid(msgs, sub: str) -> str:
         return ""
     last = msgs[-1]
     return str(last.id) if last.sender_sub == sub and last.read_at is not None else ""
+
+
+def _bubble_items(s, msgs, sub: str) -> list[dict]:
+    """泡泡要的欄位(完整頁、窗、對話區共用)。T57 起帶 `image_id`(沒有圖 → None)。
+
+    🔴 只帶圖片 id,不帶位元組:圖由 `<img>` 另外向 `/t/{串}/img/{圖}` 取,那支端點再判一次參與者。
+    """
+    pics = direct.image_ids_for(s, [m.id for m in msgs])
+    return [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
+             "created_at": m.created_at, "image_id": pics.get(str(m.id))} for m in msgs]
 
 
 def _read_upload(image) -> bytes | None:
@@ -329,8 +339,7 @@ def build_direct_router(*, settings) -> APIRouter:
                 may_send = has_capability(roles, CAP_SEND_MESSAGE)
                 receivable = may_send and direct.can_receive(s, sender_sub=sub, recipient_sub=peer)
                 tid = str(thread.id)
-                items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
-                          "created_at": m.created_at} for m in msgs]
+                items = _bubble_items(s, msgs, sub)
                 read_mid = _read_mid(msgs, sub)           # T52:我最後一則被對方讀了 → 標「已讀」
                 # T36:完整頁的左欄。在 `open_thread` **之後**查 —— 這一串剛標已讀,左欄不該還顯示未讀數。
                 #      窗不查(沒有左欄),少兩次查詢。
@@ -354,6 +363,7 @@ def build_direct_router(*, settings) -> APIRouter:
             return _render(request, roles, mode, mode.tpl_thread, thread_id=tid, peer=label, heading=heading,
                            peer_sub=peer,
                            messages=items, read_mid=read_mid, show_reply_form=receivable,
+                           img_base=f"{base}/t/{tid}/img/",
                            peer_unavailable=may_send and not receivable,
                            limit=direct.CONVERSATION_LIMIT, body_max=direct.BODY_MAX,
                            current_id=tid, query="", **side)
@@ -423,6 +433,21 @@ def build_direct_router(*, settings) -> APIRouter:
     _register(FULL)
     _register(DOCK)
 
+    # ── 對話圖片(T57):完整頁與窗共用同一支 ─────────────────────────
+    #    窗是同源 iframe,CSP `img-src 'self'` 本來就放行,不需要 `/dock/` 底下再開一支。
+    @router.get("/t/{thread_id}/img/{image_id}", include_in_schema=False)
+    def thread_image(thread_id: str, image_id: str, identity=Depends(require_capability(CAP_READ_OWN))):
+        """一張對話圖片(計畫書 §2.3、§2.5)。
+
+        回傳: 200 圖片(jpeg / png;標頭見 `images.image_response`)
+        副作用: 無 —— 🔴 不標已讀、不寫 log 以外的東西(access log 只有路徑上的兩個 id)
+        錯誤: 401 / 403 / 404(不是參與者、圖不屬於這一串、id 不對 —— 同一個 404)
+        """
+        sub, _roles = identity
+        with session_scope() as s:
+            img = direct.thread_image(s, thread_id=thread_id, image_id=image_id, sub=sub)
+            return images.image_response(img)
+
     # ── 只有窗的路徑:完整對話頁的對話區(T37)───────────────────────────
     # 🔴 放在 `/dock/` 底下是刻意的:CSP `frame-ancestors 'self'`(完整頁才嵌得進來)、窗版錯誤頁、
     #    沒有 session 時的靜默登入,全部沿用 `silent_login.is_dock_path` —— 不新增第二個可嵌入的路徑例外。
@@ -456,8 +481,7 @@ def build_direct_router(*, settings) -> APIRouter:
             peer = direct.peer_of(s, thread=thread, sub=sub)
             label = direct.person_labels(s, {peer}).get(peer) or peer
             tid = str(thread.id)
-            items = [{"id": str(m.id), "mine": m.sender_sub == sub, "body": m.body,
-                      "created_at": m.created_at} for m in msgs]
+            items = _bubble_items(s, msgs, sub)
             read_mid = _read_mid(msgs, sub)               # T52:我最後一則被對方讀了 → 標「已讀」
         newest = items[-1]["id"] if items else ""
         start = _feed_since(since, now)
@@ -477,6 +501,7 @@ def build_direct_router(*, settings) -> APIRouter:
                        else f"{FEED_REFRESH_SECONDS};url={_at(start)}")
         return _render(request, roles, DOCK, "dock/feed.html", thread_id=tid, peer=label,
                        messages=items, read_mid=read_mid, limit=direct.CONVERSATION_LIMIT, state=state, refresh=refresh,
+                       img_base=f"{base}/t/{tid}/img/",
                        refresh_seconds=FEED_REFRESH_SECONDS,
                        pause_href=(_at(start, pause=True) + "#latest") if start is not None else "",
                        # 「繼續」以按下去的當下重新計時:按下去就是一個操作
