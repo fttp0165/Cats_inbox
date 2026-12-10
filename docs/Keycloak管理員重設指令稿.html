@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keycloak master 管理員重設 + 建 rf-workorder-sa 指令稿(可貼版)</title>
+<style>
+:root { color-scheme: light; }
+body { background:#ffffff; color:#1f2328; margin:0 auto; padding:2rem 1.2rem 4rem;
+       max-width:60rem; line-height:1.65;
+       font-family:-apple-system,"Segoe UI","Noto Sans TC","Microsoft JhengHei",
+                   "PingFang TC",sans-serif; }
+h1 { font-size:1.7rem; border-bottom:2px solid #d0d7de; padding-bottom:.4rem; }
+h2 { font-size:1.35rem; border-bottom:1px solid #d8dee4; padding-bottom:.3rem; margin-top:2.2rem; }
+h3 { font-size:1.12rem; margin-top:1.8rem; }
+h4 { font-size:1rem; margin-top:1.4rem; }
+p, li { overflow-wrap:break-word; }
+a { color:#0b57d0; }
+code { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:4px;
+       padding:.08em .35em; font-size:.92em;
+       font-family:ui-monospace,SFMono-Regular,Consolas,"Noto Sans Mono CJK TC",monospace; }
+pre { background:#f6f8fa; border:1px solid #e4e8ec; border-radius:6px;
+      padding: .8rem 1rem; overflow-x:auto; line-height:1.5; }
+pre code { background:none; border:none; padding:0; }
+blockquote { margin:1rem 0; padding:.5rem 1rem; border-left:4px solid #c9d1d9;
+             background:#f8f9fb; color:#4b535d; }
+blockquote p { margin:.35rem 0; }
+.tablewrap { overflow-x:auto; margin:1rem 0; }
+table { border-collapse:collapse; font-size:.95em; min-width:50%; }
+th, td { border:1px solid #d0d7de; padding:.4rem .65rem; text-align:left; vertical-align:top; }
+th { background:#f6f8fa; }
+tr:nth-child(even) td { background:#fbfcfd; }
+hr { border:none; border-top:1px solid #d0d7de; margin:2rem 0; }
+figure.svg { margin:1.2rem 0; text-align:center; }
+figure.svg svg { max-width:100%; height:auto; }
+</style>
+</head>
+<body>
+<h1>Keycloak master 管理員重設 + 建 <code>rf-workorder-sa</code> 指令稿(可貼版)</h1>
+<p><strong>建立日期:</strong> 2026-12-10 11:39<br><strong>最後更新:</strong> 2026-12-10 11:39<br><strong>版本:</strong> v1.0<br><strong>對應問題:</strong> Q-20261210-1136(Keycloak master 管理員 <code>admin</code> 以初始密碼登不進,T14b 建不了 client → 選 B)、Q-20261210-0700(rf-workorder 推送接入計畫書核可)<br><strong>收件方:</strong> cats-portal(Keycloak 的擁有者)—— 本稿同時是給 portal 的函:<strong>動的全是 portal 的東西</strong>,由 Benny 以 portal 擁有者身分在維護時段執行<br><strong>權威依據:</strong> Keycloak 26 文件〈Bootstrapping and recovering an admin account〉(<code>kc.sh bootstrap-admin</code>)、SSO 契約 §11(S2S client)、本 repo <code>docs/來源接入指南.md</code> §1 ②</p>
+<blockquote><p>🔴 <strong>這份稿沒有被執行過。</strong> 執行中發現與稿不符,依第二條5 回寫本稿並升版。<br>🔴 <strong>只有 C 段會讓全平台 SSO 暫停</strong>(約 5–10 分鐘);A、B 段只讀或只備份,任何時間都可以做。</p></blockquote>
+<hr>
+<h2>為什麼要做</h2>
+<ul><li>要建 S2S client <code>rf-workorder-sa</code>(T14b),需要 Keycloak 管理權限。</li><li><code>admin</code>(master realm)用 <code>/opt/cats-portal/idp/.env</code> 的 <code>KC_BOOTSTRAP_ADMIN_PASSWORD</code> <strong>登不進</strong>:那個值只在 Keycloak 第一次建立時生效,之後密碼被改過。</li><li>Benny 自己的 SSO 帳號進 <code>sporton</code> 管理頁 → 「You do not have permission」(2026-12-10 實測)。</li><li>所以照 Keycloak 官方的復原做法:<strong>停 Keycloak → <code>kc.sh bootstrap-admin user</code> 建一個臨時管理員 → 起 Keycloak → 用臨時管理員重設 <code>admin</code> 密碼 → 刪掉臨時管理員</strong>。</li></ul>
+<h2>對現有資料的影響</h2>
+<p>🟡 <strong>寫入 Keycloak 資料庫</strong>(<code>keycloak-db</code>):新增一個臨時使用者(做完即刪)、改 <code>admin</code> 的密碼、新增 client <code>rf-workorder-sa</code>。<br><strong>不動</strong> <code>sporton</code> realm 的任何使用者、其他 client、角色。B 段先做完整備份(附則:動資料庫前必先備份)。</p>
+<div class="tablewrap"><table><thead><tr><th>段</th><th>內容</th><th>會暫停 SSO?</th><th>估時</th></tr></thead><tbody><tr><td><strong>A</strong></td><td>確認前置(只讀)</td><td>❌</td><td>5 分</td></tr><tr><td><strong>B</strong></td><td>備份 <code>keycloak-db</code></td><td>❌</td><td>3 分</td></tr><tr><td><strong>C</strong></td><td>停 Keycloak → 建臨時管理員 → 起 Keycloak → gateway reload</td><td>🔴 <strong>是</strong>,全平台登不進</td><td>5–10 分</td></tr><tr><td><strong>D</strong></td><td>管理頁:重設 <code>admin</code> 密碼、刪臨時管理員</td><td>❌</td><td>5 分</td></tr><tr><td><strong>E</strong></td><td>管理頁:建 <code>rf-workorder-sa</code>、掛 <code>notification:push</code></td><td>❌</td><td>5 分</td></tr></tbody></table></div>
+<hr>
+<h2>A 段:確認前置(只讀,任何時間)</h2>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> Cats VM(ssh 進去)· 工作目錄 /opt/cats-portal/idp<br>🏷️ <strong>動到誰的東西:</strong> cats-portal(只讀)</p></blockquote>
+<pre><code>cd /opt/cats-portal/idp
+sudo docker inspect keycloak --format '{{index .Config.Labels "com.docker.compose.service"}} | {{index .Config.Labels "com.docker.compose.project.config_files"}} | {{.Config.Image}} | {{json .Config.Cmd}}'</code></pre>
+<p>應看到四段,用 <code>|</code> 隔開。把它們記下來,後面要用:</p>
+<div class="tablewrap"><table><thead><tr><th>段</th><th>意思</th><th>後面怎麼用</th></tr></thead><tbody><tr><td>① 服務名</td><td>compose 裡的服務名(多半是 <code>keycloak</code>)</td><td>C 段的 <code>SVC=</code></td></tr><tr><td>② compose 檔</td><td>完整路徑</td><td>C 段的 <code>CF=</code></td></tr><tr><td>③ 映像</td><td>例 <code>quay.io/keycloak/keycloak:26.x</code></td><td>🔴 <strong>主版本要 ≥ 26</strong>;&lt; 26 沒有 <code>bootstrap-admin</code>,停在這裡</td></tr><tr><td>④ 啟動參數</td><td>例 <code>["start","--optimized"]</code></td><td><strong>含 <code>--optimized</code></strong> → C 段的 <code>OPT=--optimized</code>;不含 → <code>OPT=</code> 留空</td></tr></tbody></table></div>
+<hr>
+<h2>B 段:備份 <code>keycloak-db</code>(任何時間)</h2>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> Cats VM(ssh 進去)· 工作目錄 /opt/cats-portal/idp<br>🏷️ <strong>動到誰的東西:</strong> cats-portal(只讀資料庫、寫一個備份檔)</p></blockquote>
+<pre><code>B=/opt/cats-portal/idp/keycloak-db_$(date -u +%Y%m%dT%H%M%SZ).dump
+sudo docker exec keycloak-db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' | sudo tee "$B" &gt;/dev/null
+sudo ls -l "$B" &amp;&amp; sudo cat "$B" | sudo docker exec -i keycloak-db pg_restore --list | head -3</code></pre>
+<p>✅ 檔案大小 &gt; 0,且 <code>pg_restore --list</code> 印出 <code>; Archive created at …</code> 開頭的幾行。<strong>沒有就停</strong>,不要進 C 段。</p>
+<hr>
+<h2>C 段:🔴 維護時段(全平台 SSO 暫停 5–10 分鐘)</h2>
+<p>開始前先在平台公告或群組說一聲:「SSO 維護,約 10 分鐘內各系統暫時無法登入」。已登入的頁面在這段期間多半照常,<strong>要重新登入的人會失敗</strong>。</p>
+<h3>C-1 臨時管理員的密碼放進變數(不進 shell 歷史、不顯示)</h3>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> Cats VM(ssh 進去)· 工作目錄 /opt/cats-portal/idp<br>🏷️ <strong>動到誰的東西:</strong> cats-portal</p></blockquote>
+<pre><code>read -rs -p "臨時管理員密碼(至少 12 字):" KC_TMP_PASS; echo; export KC_TMP_PASS
+SVC=keycloak                       # ← A 段 ①
+CF=/opt/cats-portal/idp/docker-compose.yml   # ← A 段 ②
+OPT=                                # ← A 段 ④ 含 --optimized 就改成 OPT=--optimized</code></pre>
+<h3>C-2 停 Keycloak(從這裡開始 SSO 暫停)</h3>
+<pre><code>sudo docker compose -f "$CF" stop "$SVC"</code></pre>
+<p>只停 <code>$SVC</code>,<strong>不停 <code>keycloak-db</code></strong>(下一步要連它)。</p>
+<h3>C-3 建臨時管理員 <code>tmp-admin</code></h3>
+<pre><code>sudo --preserve-env=KC_TMP_PASS docker compose -f "$CF" run --rm -e KC_TMP_PASS "$SVC" \
+  bootstrap-admin user --username tmp-admin --password:env KC_TMP_PASS $OPT --no-prompt</code></pre>
+<p>✅ 最後幾行有 <code>Created temporary admin user with username tmp-admin</code>(字樣依版本略有不同),退出碼 0。</p>
+<div class="tablewrap"><table><thead><tr><th>看到的</th><th>原因</th><th>修法</th></tr></thead><tbody><tr><td><code>Unknown option: '--optimized'</code> 或 build 相關錯誤</td><td><code>OPT</code> 與映像不符</td><td><code>OPT</code> 改成相反(空 ↔ <code>--optimized</code>)再跑 C-3</td></tr><tr><td>連不到資料庫</td><td><code>keycloak-db</code> 沒在跑,或 <code>run</code> 沒接到同一個網路</td><td>`sudo docker ps \</td><td>grep keycloak-db`;仍不行 → 直接做 C-4 起回 Keycloak,把輸出貼給 Claude</td></tr><tr><td><code>sorry, you are not allowed to preserve the environment</code></td><td>sudo 規則不准帶環境變數</td><td>改用 <code>sudo env KC_TMP_PASS="$KC_TMP_PASS" docker compose …</code>(其餘參數照舊;密碼會短暫出現在行程清單,做完 C-4 照樣 <code>unset</code>)</td></tr><tr><td><code>user already exists</code></td><td>之前建過 <code>tmp-admin</code></td><td>改用 <code>--username tmp-admin2</code>,D 段刪的也改成它</td></tr></tbody></table></div>
+<h3>C-4 起 Keycloak(不論 C-3 成敗都要做)</h3>
+<pre><code>sudo docker compose -f "$CF" up -d "$SVC"
+unset KC_TMP_PASS
+for i in $(seq 1 30); do curl -sk -o /dev/null -w '%{http_code}\n' https://catsapp.sporton.com.tw/auth/realms/sporton/.well-known/openid-configuration | grep -q 200 &amp;&amp; { echo UP; break; }; sleep 5; done</code></pre>
+<p>✅ 印出 <code>UP</code>(最多等 150 秒)。</p>
+<h3>C-5 gateway reload(SSO 恢復)</h3>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> Cats VM(ssh 進去)· 工作目錄 /opt/cats-portal<br>🏷️ <strong>動到誰的東西:</strong> cats-portal(全 VM 唯一的 gateway,綁 80/443)</p></blockquote>
+<pre><code>sudo docker exec portal-gateway nginx -s reload</code></pre>
+<p>✅ 開 <code>https://catsapp.sporton.com.tw/inbox/</code> 能正常登入 → <strong>維護時段結束</strong>,通知大家恢復。</p>
+<hr>
+<h2>D 段:重設 <code>admin</code> 密碼、刪掉臨時管理員(管理頁)</h2>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> 開發者本機的瀏覽器 · <code>https://catsapp.sporton.com.tw/auth/admin/</code><br>🏷️ <strong>動到誰的東西:</strong> cats-portal(Keycloak master realm)</p></blockquote>
+<ol><li>用 <code>tmp-admin</code> + C-1 設的密碼登入(realm 停在 <strong>master</strong>)。上方會有「temporary admin」的黃色提示,正常。</li><li>左欄 <strong>Users</strong> → 點 <code>admin</code> → <strong>Credentials</strong> 分頁 → <strong>Reset password</strong>:輸入新密碼兩次,<strong>Temporary 關掉</strong> → Save。</li><li>右上角登出 → 用 <code>admin</code> + 新密碼登入,確認進得去。</li><li><strong>Users</strong> → 勾 <code>tmp-admin</code> → <strong>Delete</strong>。</li><li>🔴 新密碼存進 portal 管理 secret 的地方,<strong>不貼聊天、不進 git</strong>。&lt;br&gt;<code>/opt/cats-portal/idp/.env</code> 的 <code>KC_BOOTSTRAP_ADMIN_PASSWORD</code> 改不改都不影響現有帳號;建議在它上面加一行註解「只在首次建立時生效,現行密碼另存」,免得下一個人再被它誤導。</li></ol>
+<p>✅ <code>admin</code> 用新密碼登得進,Users 清單裡沒有 <code>tmp-admin</code>。</p>
+<hr>
+<h2>E 段:建 <code>rf-workorder-sa</code>(管理頁)</h2>
+<blockquote><p>🖥️ <strong>在哪執行:</strong> 開發者本機的瀏覽器 · <code>https://catsapp.sporton.com.tw/auth/admin/</code>(用 <code>admin</code> 登入)<br>🏷️ <strong>動到誰的東西:</strong> cats-portal(Keycloak <code>sporton</code> realm)</p></blockquote>
+<ol><li>左上角 realm 切到 <strong><code>sporton</code></strong>。</li><li><strong>Clients</strong> → <strong>Create client</strong>:Client type <code>OpenID Connect</code>、Client ID <code>rf-workorder-sa</code>、Name <code>RF 委託單 推送</code> → Next。</li><li><strong>Client authentication = On</strong>、Authorization = Off;Authentication flow <strong>只勾 Service accounts roles</strong> → Next → Save。</li><li><strong>Client scopes</strong> 分頁 → <strong>Add client scope</strong> → 勾 <code>notification:push</code> → Add 選 <strong>Optional</strong>。&lt;br&gt;🔴 清單裡沒有 <code>notification:push</code> → 停,回報 Claude(要另外請 portal 建這個 scope 與它的 audience mapper)。</li><li><strong>Credentials</strong> 分頁 → 複製 Client secret → 只貼進 <code>/opt/workorder/.env</code> 的 <code>INBOX_CLIENT_SECRET=</code>。</li></ol>
+<p>之後接回 T14b 的 B 段(cats-inbox 後台登記來源)與 C 段(rf-workorder <code>.env</code> + token 驗證)。</p>
+<hr>
+<h2>退回</h2>
+<ul><li>C-3 失敗 → C-4 照做,Keycloak 回到原狀(沒寫入任何東西)。</li><li>D、E 段的動作都可以在管理頁反向操作(刪 client、再重設密碼)。</li><li>資料庫壞了(極少見):停 <code>$SVC</code> → 用 B 段的備份 <code>pg_restore --clean -d $POSTGRES_DB</code> 還原 → 起 <code>$SVC</code>。這一步動手前先找 Claude 對過指令。</li></ul>
+<hr>
+<h2>版本歷史</h2>
+<div class="tablewrap"><table><thead><tr><th>版本</th><th>日期</th><th>修改人</th><th>摘要</th></tr></thead><tbody><tr><td>v1.0</td><td>2026-12-10</td><td>Claude</td><td>初版(<strong>Q-20261210-1136</strong> 選 B):A 前置 → B 備份 → C 維護時段建臨時管理員 → D 重設 <code>admin</code> → E 建 <code>rf-workorder-sa</code></td></tr></tbody></table></div>
+</body>
+</html>
