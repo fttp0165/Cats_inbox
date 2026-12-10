@@ -102,6 +102,8 @@ def _merge_people(people: dict, users: dict) -> list[dict]:
             "is_local": user is not None,
             "is_active": user.is_active if user else True,
             "last_login_at": user.last_login_at if user else None,
+            # T60:訊息查詢的人員列表用它排「近期使用」;本函式的排序不看它(角色後台順序不變)
+            "last_seen_at": user.last_seen_at if user else None,
             # 沒有快取值就是沒有——不回退去查 IdP(見模組 docstring 約束②)
             "display_name": (user.display_name if user else None) or "—",
             "display_name_updated_at": user.display_name_updated_at if user else None,

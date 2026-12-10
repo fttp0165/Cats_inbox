@@ -182,6 +182,33 @@ def test_advanced_is_the_old_form(app_client_bootstrap, db_session):
 #      送來的 reason 一律忽略(見 tests/test_audit_auto_reason_t55.py)
 
 
+def test_t60_people_list_recently_used_first(app_client_bootstrap, db_session):
+    """T60(Q-20261210-1041 交辦):近期有使用站內信的人排在最上面,沒用過的排後面。
+
+    「近期使用」= `last_seen_at` 與 `last_login_at` 較晚者;時間本身不顯示在頁面上。
+    """
+    from app.models import AppUser
+
+    http, _tok = _admin(app_client_bootstrap, db_session)
+    _carol(db_session)                                            # 只在名冊上:沒用過
+    now = datetime.now(timezone.utc)
+    db_session.add_all([
+        AppUser(sub=ALICE, last_seen_at=now - timedelta(days=3)),
+        AppUser(sub=BOB, last_seen_at=now - timedelta(days=9), last_login_at=now - timedelta(hours=1)),
+    ])
+    db_session.commit()
+
+    def order(text: str, subs: tuple) -> list:
+        return sorted(subs, key=lambda x: text.index(f'name="user" value="{x}"'))
+
+    r = http.get(LIST)
+    assert order(r.text, (ALICE, BOB, CAROL)) == [BOB, ALICE, CAROL]
+    r = http.get(LIST, params={"q": "o"})                         # 搜尋後同一套順序:bob 在 carol 前
+    assert order(r.text, (BOB, CAROL)) == [BOB, CAROL]
+    assert "最後使用" not in r.text                               # 只改順序,不顯示時間
+    assert _audits(db_session) == []
+
+
 @pytest.mark.parametrize("path,over,code", [
     (USER, {"user": ""}, "bad_request"),
     (USER, {"user": "nobody-here"}, "unknown_person"),

@@ -68,6 +68,21 @@ def build_audit_router(*, settings) -> APIRouter:
         with session_scope() as s:
             return ma.auto_reason(s, sub)
 
+    def _recently_used_first(rows: list[dict]) -> list[dict]:
+        """T60(Q-20261210-1041):近期有使用站內信的人排在最上面。
+
+        「近期使用」= `last_seen_at`(T53,每人每分鐘最多記一次)與 `last_login_at` 較晚的那個;
+        兩個都沒有(只在名冊上、從沒登入過)的排在後面。sort 是 stable 的,同時間或沒用過的人
+        維持 `_merge_people` 的部門 → 帳號順序。
+        🔴 依據不是訊息資訊(不看誰寄過信),所以這一步照舊零稽核(T39);時間本身也不顯示在頁面上。
+        """
+        def last_used(r: dict):
+            ts = [t for t in (r.get("last_seen_at"), r.get("last_login_at")) if t is not None]
+            return max(ts) if ts else None
+
+        used = sorted((r for r in rows if last_used(r) is not None), key=last_used, reverse=True)
+        return used + [r for r in rows if last_used(r) is None]
+
     def _people_page(request: Request, roles, *, q: str, dept: str):
         """使用者列表(T39 第一步)。只有名冊資料:不查訊息、不寫稽核。
 
@@ -91,6 +106,7 @@ def build_audit_router(*, settings) -> APIRouter:
             needle = query.lower()
             rows = [r for r in rows if any(needle in (v or "").lower()
                                            for v in (r["username"], r["name_zh"], r["name"], r["sub"]))]
+        rows = _recently_used_first(rows)
         return _page(request, roles, "admin_messages_people.html", rows=rows, q=query, dept=dept,
                      dept_options=dept_options, **_common())
 
