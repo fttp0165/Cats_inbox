@@ -16,3 +16,8 @@ alembic==1.14.0
 psycopg[binary]==3.2.3
 # FastAPI 處理 <form> POST 需要它(角色後台的派/停角色按鈕)
 python-multipart==0.0.20
+
+# ── 對話傳圖片(T56)──
+# 上傳的圖片一律由伺服器重新編碼(驗檔頭、轉正、縮圖、丟 EXIF):`app/images.py`。
+# 🔴 釘版本:影像解碼器是攻擊面,升版要能看見(安全公告出來時查這一行)。
+Pillow==12.3.0

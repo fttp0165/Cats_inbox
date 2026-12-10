@@ -25,6 +25,7 @@ import uuid
 from sqlalchemy import (
     JSON,
     Boolean,
+    LargeBinary,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -247,6 +248,40 @@ class Thread(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False, default=THREAD_KIND_DIRECT)
     pair_key: Mapped[str] = mapped_column(String(PAIR_KEY_MAX), nullable=False)
     created_by_sub: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+
+MESSAGE_IMAGE_TYPES = ("image/jpeg", "image/png")
+SCAN_NOT_SCANNED = "not_scanned"
+
+
+class MessageImage(Base):
+    """人對人訊息附的一張圖片(T56;`docs/plans/對話傳圖片計畫書.md` §2.1)。
+
+    🔴 `data` 是**伺服器重新編碼過的**位元組(`app/images.py::reencode`):沒有 EXIF、方向已轉正、長邊 ≤ 2048。
+       原始位元組、原始檔名、上傳者說的 Content-Type **都不存**(可能含 GPS、個資或案件名)。
+    🔴 `scan_status` 在掃毒接上之前一律 `not_scanned`(共通紅線:未接上的能力不得預設樂觀值)。
+    ⚠ 一則訊息最多一張(`message_id` 唯一);訊息刪除時圖片跟著刪(CASCADE)—— 圖片離開訊息沒有意義。
+    ⚠ 存 PostgreSQL `bytea` 而不是 volume:跟訊息同一個交易、同一份 `pg_dump` 備份(計畫書 §8 ①)。
+    """
+
+    __tablename__ = "message_image"
+    __table_args__ = (
+        UniqueConstraint("message_id", name="uq_message_image_message"),
+        CheckConstraint("content_type IN ('image/jpeg', 'image/png')", name="ck_message_image_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("message.id", name="fk_message_image_message", ondelete="CASCADE"), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    scan_status: Mapped[str] = mapped_column(String(16), nullable=False, default=SCAN_NOT_SCANNED)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow
     )

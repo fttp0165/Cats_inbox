@@ -31,6 +31,7 @@ from app.models import (
     AppUser,
     DirectoryPerson,
     Message,
+    MessageImage,
     Thread,
     ThreadParticipant,
 )
@@ -44,6 +45,9 @@ NEW_THREADS_PER_HOUR = 10    # 每人每小時最多開幾個**新**對話
 MESSAGES_PER_HOUR = 60       # 每人每小時最多寄幾則訊息(開對話的第一則也算)
 CONVERSATION_LIMIT = 50      # 開啟對話時回傳最後幾則
 RATE_WINDOW = timedelta(hours=1)
+IMAGES_PER_DAY = 50          # T56:每人近 24 小時最多寄幾張圖片(計畫書 §8 ⑤)
+IMAGE_WINDOW = timedelta(hours=24)
+IMAGE_ONLY_SUBJECT = "〔圖片〕"  # 只有圖片、沒有字的訊息,主旨(列表預覽)寫這個
 
 # 看不見的字(T17 複驗 #3 擴大;原本只列雙向控制 U+202A–202E、U+2066–2069 與零寬 U+200B–200D、U+FEFF)。
 # 🔴 同事可控的文字會顯示給另一個人看;雙向字元能讓 `exe.txt` 顯示成 `txt.exe`、
@@ -241,6 +245,24 @@ def _check_rate(session: Session, *, sub: str, new_thread: bool) -> None:
         raise RateLimited()
 
 
+def _check_image_quota(session: Session, *, sub: str) -> None:
+    """近 24 小時本人寄出的圖片 ≥ 50 → 429(T56;計畫書 §8 ⑤)。
+
+    錯誤: RateLimited(429);寫一行 log `rate_limited`(`sub` + `reason=images`)
+    🔴 先取鎖再數(同 `_check_rate`,T17 複驗 #2);鎖的種類與訊息額度分開,不互相排隊。
+    ⚠ 只數已寫入的列:被拒的上傳(400 / 429)不佔額度。
+    """
+    lock_quota(session, kind="image", sub=sub)
+    since = _now() - IMAGE_WINDOW
+    sent = session.scalar(
+        select(func.count()).select_from(MessageImage)
+        .join(Message, Message.id == MessageImage.message_id)
+        .where(Message.sender_sub == sub, Message.created_at > since))
+    if sent >= IMAGES_PER_DAY:
+        log_event("rate_limited", sub=sub, reason="images")
+        raise RateLimited("圖片傳太多了,請明天再試", text_key="image_rate_limited")
+
+
 def _thread_for(session: Session, *, thread_id, sub: str) -> Thread:
     """取一串**我參與的**對話;不是參與者一律 404。
 
@@ -271,7 +293,8 @@ def peer_of(session: Session, *, thread: Thread, sub: str) -> str:
 # ═══════════════════════════════════════════════════════════════════════
 # 寫入
 # ═══════════════════════════════════════════════════════════════════════
-def _append(session: Session, *, thread: Thread, sender_sub: str, recipient_sub: str, body: str) -> Message:
+def _append(session: Session, *, thread: Thread, sender_sub: str, recipient_sub: str, body: str,
+            image=None) -> Message:
     """寫一則訊息,並讓兩邊的對話都重新出現在列表上。
 
     副作用: INSERT 一列 `message`;UPDATE 兩列 `thread_participant.hidden_at = NULL`
@@ -284,9 +307,15 @@ def _append(session: Session, *, thread: Thread, sender_sub: str, recipient_sub:
 
     msg = create_message(
         session, recipient_sub=recipient_sub, sender_sub=sender_sub, category=CATEGORY_DIRECT,
-        subject=subject_from_body(body), body=body, action_url=None, source_app=None,
-        thread_id=thread.id,
+        subject=subject_from_body(body) if body else IMAGE_ONLY_SUBJECT, body=body,
+        action_url=None, source_app=None, thread_id=thread.id,
+        body_may_be_empty=image is not None,
     )
+    if image is not None:
+        # T56:圖片與訊息同一個交易 —— 任何一邊失敗,兩邊都不寫(計畫書 §2.2)
+        session.flush()
+        session.add(MessageImage(message_id=msg.id, content_type=image.content_type, data=image.data,
+                                 byte_size=len(image.data), width=image.width, height=image.height))
     # 計畫書 §3.1:隱藏只影響本人列表,新訊息到就回來(兩邊都清:寄件人自己隱藏過也一樣)
     session.execute(
         update(ThreadParticipant)
@@ -343,7 +372,8 @@ def start_thread(session: Session, *, sender_sub: str, recipient_sub: str | None
     return thread, msg
 
 
-def send_in_thread(session: Session, *, thread_id, sender_sub: str, body: str | None) -> Message:
+def send_in_thread(session: Session, *, thread_id, sender_sub: str, body: str | None,
+                   image_raw: bytes | None = None) -> Message:
     """在既有對話裡寄一則。
 
     參數: thread_id — 路徑上的 id(字串或 UUID);sender_sub — **token 的 sub**;body — 內文
@@ -353,12 +383,28 @@ def send_in_thread(session: Session, *, thread_id, sender_sub: str, body: str | 
     🔴 404 判在**最前面**:非參與者連「內文不合法」都不該看到 —— 那會告訴他這串存在。
     """
     thread = _thread_for(session, thread_id=thread_id, sub=sender_sub)
-    text = validate_body(body)
+    # T56:附了圖片時內文可以空白(只傳圖);沒附圖照舊必填
+    text = "" if (image_raw is not None and not (body or "").strip()) else validate_body(body)
+    image = None
+    if image_raw is not None:
+        from app.images import ImageRejected, reencode
+
+        try:
+            image = reencode(image_raw)
+        except ImageRejected as e:
+            # 🔴 log 只有 sub 與錯誤代碼:不記檔名、尺寸、格式或任何位元組
+            log_event("image_rejected", sub=sender_sub, error=e.code)
+            raise
     other = _other_sub(session, thread=thread, sub=sender_sub)
     recipient = check_recipient(session, sender_sub=sender_sub, recipient_sub=other)
     _check_rate(session, sub=sender_sub, new_thread=False)
-    msg = _append(session, thread=thread, sender_sub=sender_sub, recipient_sub=recipient, body=text)
+    if image is not None:
+        _check_image_quota(session, sub=sender_sub)
+    msg = _append(session, thread=thread, sender_sub=sender_sub, recipient_sub=recipient, body=text,
+                  image=image)
     log_event("message_sent", thread_id=str(thread.id), sub=sender_sub, recipient_sub=recipient)
+    if image is not None:
+        log_event("image_stored", sub=sender_sub, message_id=str(msg.id), byte_size=len(image.data))
     return msg
 
 

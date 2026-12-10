@@ -444,6 +444,7 @@ def create_message(
     sender_sub: str | None = None,
     category: str = CATEGORY_SYSTEM,
     thread_id=None,
+    body_may_be_empty: bool = False,
 ) -> Message:
     """建立一則訊息 / 系統通知(**逐人一列**)。
 
@@ -452,6 +453,7 @@ def create_message(
       sender_sub    — None = 系統發出;人對人時**一律自 token 取**,不取自 request
       source_app    — **一律由 service client 身分推導**,不得取自 request body
       action_url    — 同站值,否則 400(本專案紅線)
+      body_may_be_empty — T56:人對人訊息**附了圖片**時,內文可以是空字串(只有呼叫端已確認有圖時才傳 True)
     回傳: Message
     副作用: INSERT 一列 `message`
     錯誤: 值不合法 → BadRequest(400),且**不寫入任何東西**
@@ -462,7 +464,8 @@ def create_message(
     from app.validation import require_choice, require_text, validate_action_url
 
     safe_subject = require_text(subject, field="subject", max_length=255)
-    safe_body = require_text(body, field="body", max_length=20000)
+    # T56:只有圖片的訊息內文是空字串;其餘一律照舊必填(推送 API、公告不會傳 body_may_be_empty)
+    safe_body = "" if (body_may_be_empty and body == "") else require_text(body, field="body", max_length=20000)
     safe_category = require_choice(category, field="category", allowed=CATEGORIES)
     safe_action_url = validate_action_url(action_url)
 

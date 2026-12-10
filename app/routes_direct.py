@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app import direct
@@ -169,6 +169,21 @@ def _read_mid(msgs, sub: str) -> str:
         return ""
     last = msgs[-1]
     return str(last.id) if last.sender_sub == sub and last.read_at is not None else ""
+
+
+def _read_upload(image) -> bytes | None:
+    """讀上傳的圖片:沒選檔案 → None;最多讀 10 MB + 1 位元組(多一個就知道超過,交給 `reencode` 回 400)。
+
+    ⚠ 瀏覽器在「沒選檔案」時仍會送一個檔名空白、內容空的欄位 —— 那不是圖片,當作沒附。
+    """
+    from app.images import MAX_UPLOAD_BYTES
+
+    if image is None:
+        return None
+    raw = image.file.read(MAX_UPLOAD_BYTES + 1)
+    if not raw and not image.filename:
+        return None
+    return raw
 
 
 def build_direct_router(*, settings) -> APIRouter:
@@ -349,15 +364,18 @@ def build_direct_router(*, settings) -> APIRouter:
             identity=Depends(require_capability(CAP_SEND_MESSAGE)),
             _csrf=Depends(require_csrf),
             body: str = Form(default=""),
+            image: UploadFile | None = File(default=None),
         ):
-            """在既有對話裡回覆。
+            """在既有對話裡回覆;T56 起可以附一張圖片(`image` 欄位,選填)。
 
             回傳: 303 → 同一種呈現的同一串
-            錯誤: 401 / 403 / 404(不是參與者、id 不對)/ 400 / 429
+            錯誤: 401 / 403 / 404(不是參與者、id 不對)/ 400(含圖片不收)/ 429(含圖片每天 50 張)
+            🔴 檔名(`image.filename`)與瀏覽器給的 Content-Type **完全不讀**:格式由 `app/images.py` 看檔頭判定。
             """
             sub, _roles = identity
+            raw = _read_upload(image)
             with session_scope() as s:
-                msg = direct.send_in_thread(s, thread_id=thread_id, sender_sub=sub, body=body)
+                msg = direct.send_in_thread(s, thread_id=thread_id, sender_sub=sub, body=body, image_raw=raw)
                 tid = msg.thread_id
             return RedirectResponse(f"{base}{mode.thread_prefix}{tid}", status_code=303)
 

@@ -151,6 +151,9 @@ _ALLOWED_LOG_FIELDS = {
     "recipients", "sent", "failed", "skipped", "size", "count",
     # T35d:寄送紀錄的 id(整數,與 announcement_id 同類)
     "run_id",
+    # T56:重新編碼後圖片的**位元組數**(整數)。🔴 檔名、格式以外的中繼資料、內容一律不得進 log;
+    #      被拒的上傳用既有的 `error` 記錯誤代碼(`bad_image` / `image_too_large`),不另開欄位
+    "byte_size",
 }
 # 🔴 參數**值**也不得取用這些屬性 —— 白名單擋得住新名字,擋不住 `reason=msg.subject` 這種借名。
 _FORBIDDEN_ATTRS = {
