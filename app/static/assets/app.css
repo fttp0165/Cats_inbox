@@ -184,13 +184,21 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 }
 .note .ico { flex: 0 0 auto; margin-top: .15rem; }
 .note-quiet { background: #eef1f5; color: var(--ink-soft); }
-.form-actions { display: flex; align-items: center; gap: .75rem; margin-top: 1.25rem; }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-top: 1.25rem; }
 /* T54:「Enter 送出,Shift+Enter 換行」—— 放在送出鈕右邊(order),不改鈕的位置 */
 .enter-hint { order: 2; margin: 0; font-size: .75rem; color: var(--muted); }
-/* T56:附一張圖片 —— 排在最右邊,不擠動送出鈕;檔案欄位用瀏覽器原生的(零 JS) */
-.reply-image { order: 3; margin: 0 0 0 auto; display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; color: var(--ink-soft); }
-.reply-image input[type=file] { font-size: .75rem; max-width: 14rem; }
-.btn-brand { background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 999px; padding: .5rem 1.3rem; font-weight: 600; }
+/* T56:附一張圖片 —— 排在最右邊,不擠動送出鈕。
+   T58:原生欄位藏起來(窗 360px 放不下「選擇檔案 / 未選擇任何檔案」),整個 label 是一顆小鈕;
+       不用 display:none —— 那樣鍵盤 Tab 不到、也有瀏覽器不讓 label 打開它。 */
+.reply-image { order: 3; margin: 0 0 0 auto; position: relative; display: inline-flex; align-items: center; gap: .35rem;
+  font-size: .8rem; color: var(--ink-soft); border: 1px solid var(--line, #d5dbe3); border-radius: 999px;
+  padding: .3rem .75rem; cursor: pointer; max-width: 100%; }
+.reply-image:hover { background: #f3f5f8; }
+.reply-image:focus-within { outline: 2px solid var(--brand); outline-offset: 2px; }
+.reply-image input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.reply-image-name { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--brand-ink); }
+.reply-image-name:empty { display: none; }
+.btn-brand { background: var(--brand); border-color: var(--brand); color: #fff; border-radius: 999px; padding: .5rem 1.3rem; font-weight: 600; white-space: nowrap; }
 .btn-brand:hover { background: var(--brand-ink); border-color: var(--brand-ink); color: #fff; }
 .btn-ghost { border-radius: 999px; padding: .5rem 1.1rem; font-weight: 500; }
 

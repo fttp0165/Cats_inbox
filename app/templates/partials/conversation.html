@@ -32,7 +32,10 @@
     <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
               data-enter-send placeholder="純文字,最多 {{ body_max }} 字"></textarea>
     <div class="form-actions">
+      {# T58:原生檔案欄位的「選擇檔案 / 未選擇任何檔案」在窗(360px)裡會被切掉 —— 欄位藏起來(仍可鍵盤聚焦),
+         整個 label 當按鈕;選了哪個檔由 chat.js 寫進 .reply-image-name(textContent,只在自己的瀏覽器顯示,不送出)。 #}
       <label class="reply-image">{{ icons.icon("image", 16) }}<span>圖片</span>
+        <span class="reply-image-name" aria-live="polite"></span>
         <input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
       <p class="enter-hint">Enter 送出,Shift+Enter 換行</p>
       <button class="btn btn-brand" type="submit">送出</button>
