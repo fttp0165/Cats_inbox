@@ -313,11 +313,15 @@ def build_direct_router(*, settings) -> APIRouter:
             with session_scope() as s:
                 threads = _thread_rows(s, sub)
                 totals = _unread_totals(s, sub)
-                # T53:只有完整頁亮燈(窗的列表輸出不變),窗不多查這一次
+                # T53:只有完整頁亮燈,窗不多查這一次
                 active = (direct.recently_active(s, {t["other_sub"] for t in threads}, request.app.state.clock())
                           if mode.name == "full" else set())
+                # T61(Q-20261215-1834 選 A):窗的列表下方列「同部門」—— 有 `send_message` 才列(reader 點了也不能寄);
+                #      已有對話的人只在上面的對話列表,不重複
+                dept = (direct.same_department(s, sub=sub, exclude={t["other_sub"] for t in threads})
+                        if mode.name == "dock" and has_capability(roles, CAP_SEND_MESSAGE) else [])
             return _render(request, roles, mode, mode.tpl_list, threads=threads, query="", active_subs=active,
-                           notify_count=totals["notify"], unread_total=totals["total"])
+                           dept=dept, notify_count=totals["notify"], unread_total=totals["total"])
 
         @router.get(mode.thread_prefix + "{thread_id}", include_in_schema=False, response_class=HTMLResponse)
         def thread_page(thread_id: str, request: Request, identity=Depends(require_capability(CAP_READ_OWN))):
@@ -396,39 +400,45 @@ def build_direct_router(*, settings) -> APIRouter:
         """舊書籤:寫信頁已併進對話頁左欄的搜尋 → 303 回列表(不 404)。"""
         return RedirectResponse(f"{base}{FULL.list_path}", status_code=303)
 
-    @router.get("/t/to/{peer_sub}", include_in_schema=False, response_class=HTMLResponse)
-    def to_person(peer_sub: str, request: Request,
-                  identity=Depends(require_capability(CAP_SEND_MESSAGE))):
-        """左欄「其他人」點下去:與這個人的對話。
+    def _register_to_person(mode: _Mode) -> None:
+        @router.get(mode.thread_prefix + "to/{peer_sub}", include_in_schema=False, response_class=HTMLResponse)
+        def to_person(peer_sub: str, request: Request,
+                      identity=Depends(require_capability(CAP_SEND_MESSAGE))):
+            """「其他人」/「同部門」點下去:與這個人的對話(完整頁 T50;窗 T61)。
 
-        回傳: 已有對話 → 303 到那一串;沒有且對方收得到 → 200 右欄空白對話 + 第一則的表單(送 `/t/start`)
-        副作用: 無(只讀;**打開不建立對話** —— 送出第一則才建,沿用 `direct.start_thread`)
-        錯誤: 401;沒有 `send_message` 403;沒有對話**且**收不到(停用 / 不在名冊 / 自己 / 亂打的值)→ 404
-        🔴 收不到時回 404、不顯示任何名冊資料:否則任何 sender 能拿 sub 換姓名、探某人是否離職
-           (與回覆框「對方收不到」不說原因同一條理由)。
-        ⚠ 網址帶的是 `sub`(log 本來就只記 sub);姓名只在 POST 的搜尋裡,不進 URL。
-        """
-        from sqlalchemy import select
+            回傳: 已有對話 → 303 到那一串(同一種呈現);沒有且對方收得到 → 200 空白對話 + 第一則的表單(送 `start_path`)
+            副作用: 無(只讀;**打開不建立對話** —— 送出第一則才建,沿用 `direct.start_thread`)
+            錯誤: 401;沒有 `send_message` 403;沒有對話**且**收不到(停用 / 不在名冊 / 自己 / 亂打的值)→ 404
+            🔴 收不到時回 404、不顯示任何名冊資料:否則任何 sender 能拿 sub 換姓名、探某人是否離職
+               (與回覆框「對方收不到」不說原因同一條理由)。
+            ⚠ 網址帶的是 `sub`(log 本來就只記 sub);姓名只在 POST 的搜尋裡,不進 URL。
+            """
+            from sqlalchemy import select
 
-        from app.models import Thread
-        from app.validation import NotFound
+            from app.models import Thread
+            from app.validation import NotFound
 
-        sub, roles = identity
-        with session_scope() as s:
-            thread = s.scalar(select(Thread).where(Thread.pair_key == direct.pair_key(sub, peer_sub)))
-            if thread is not None and peer_sub != sub:
-                return RedirectResponse(f"{base}{FULL.thread_prefix}{thread.id}", status_code=303)
-            if not direct.can_receive(s, sender_sub=sub, recipient_sub=peer_sub):
-                raise NotFound("找不到這個人")
-            label = direct.person_labels(s, {peer_sub}).get(peer_sub) or peer_sub
-            heading = direct.person_heading(s, peer_sub)      # T51
-            totals = _unread_totals(s, sub)
-            rows = _thread_rows(s, sub)
-            active = direct.recently_active(s, {peer_sub} | {r["other_sub"] for r in rows},
-                                            request.app.state.clock())          # T53
-        return _render(request, roles, FULL, "thread_new.html", peer=label, peer_sub=peer_sub, heading=heading,
-                       threads=rows, active_subs=active, notify_count=totals["notify"], query="", current_id="",
-                       body_max=direct.BODY_MAX)
+            sub, roles = identity
+            with session_scope() as s:
+                thread = s.scalar(select(Thread).where(Thread.pair_key == direct.pair_key(sub, peer_sub)))
+                if thread is not None and peer_sub != sub:
+                    return RedirectResponse(f"{base}{mode.thread_prefix}{thread.id}", status_code=303)
+                if not direct.can_receive(s, sender_sub=sub, recipient_sub=peer_sub):
+                    raise NotFound("找不到這個人")
+                label = direct.person_labels(s, {peer_sub}).get(peer_sub) or peer_sub
+                heading = direct.person_heading(s, peer_sub)      # T51
+                totals = _unread_totals(s, sub)
+                rows = _thread_rows(s, sub) if mode.name == "full" else []   # 窗沒有左欄
+                active = (direct.recently_active(s, {peer_sub} | {r["other_sub"] for r in rows},
+                                                 request.app.state.clock())          # T53
+                          if mode.name == "full" else set())
+            tpl = "thread_new.html" if mode.name == "full" else "dock/thread_new.html"
+            return _render(request, roles, mode, tpl, peer=label, peer_sub=peer_sub, heading=heading,
+                           threads=rows, active_subs=active, notify_count=totals["notify"], query="", current_id="",
+                           body_max=direct.BODY_MAX)
+
+    _register_to_person(FULL)
+    _register_to_person(DOCK)
 
     _register(FULL)
     _register(DOCK)
@@ -508,41 +518,47 @@ def build_direct_router(*, settings) -> APIRouter:
                        resume_href=_at(now) + "#latest")
 
     # ── 只有完整頁 ────────────────────────────────────────────────────
-    @router.post(FULL.list_path, include_in_schema=False, response_class=HTMLResponse)
-    def search_threads(
-        request: Request,
-        identity=Depends(require_capability(CAP_READ_OWN)),
-        _csrf=Depends(require_csrf),
-        q: str = Form(default=""),
-    ):
-        """T36 左欄搜尋:只列對方帳號 / 姓名符合的對話(只在自己的對話裡找)。
+    def _register_search(mode: _Mode) -> None:
+        @router.post(mode.list_path, include_in_schema=False, response_class=HTMLResponse)
+        def search_threads(
+            request: Request,
+            identity=Depends(require_capability(CAP_READ_OWN)),
+            _csrf=Depends(require_csrf),
+            q: str = Form(default=""),
+        ):
+            """T36 左欄搜尋(T61 起窗也有):只列對方帳號 / 姓名符合的對話 + 「其他人」。
 
-        參數: q — 帳號或姓名的一部分;空白 = 全部列出
-        回傳: 200 HTML(列表頁,左欄只剩符合的;沒有符合時寫「找不到符合的對話」)
-        副作用: 無(只讀)
-        錯誤: 401 / 403(能力、CSRF)/ 400(超過 64 字、控制字元、不可見字元 —— 與找人同一個驗證)
-        🔴 以 **POST** 送出:查詢字串可能是一個人名,放在 URL 會進瀏覽器歷史、gateway 的 access log
-           與 Referer(T16b 找人同一條理由)。查詢字串**不進 log**。
-        🔴 不搜訊息內文(`_match` 的說明)。
-        ⚠ 窗沒有這個端點(`POST /dock/` → 405):窗不改版。
-        """
-        sub, roles = identity
-        query = direct.validate_query(q)
-        people = []
-        with session_scope() as s:
-            rows = _thread_rows(s, sub)
-            totals = _unread_totals(s, sub)
-            # T50:有 `send_message` 才找「其他人」(reader 點了也不能寄);條件同 `find_people`
-            #      (收得到信、排除自己、≤ 20 筆)。已有對話的人只列在「對話」區,不出現兩次。
-            if query and has_capability(roles, CAP_SEND_MESSAGE):
-                found, _more = direct.find_people(s, sender_sub=sub, query=query)
-                have = {r["other_sub"] for r in rows}
-                people = [p for p in found if p["sub"] not in have]
-            active = direct.recently_active(s, {r["other_sub"] for r in rows} | {p["sub"] for p in people},
-                                            request.app.state.clock())          # T53
-        shown = _match(rows, query) if query else rows
-        return _render(request, roles, FULL, FULL.tpl_list, threads=shown, query=query, people=people,
-                       active_subs=active, notify_count=totals["notify"], unread_total=totals["total"])
+            參數: q — 帳號或姓名(中文名、英文名)的一部分;空白 = 全部列出
+            回傳: 200 HTML(列表頁,只剩符合的;沒有符合時寫「找不到…」)
+            副作用: 無(只讀)
+            錯誤: 401 / 403(能力、CSRF)/ 400(超過 64 字、控制字元、不可見字元 —— 與找人同一個驗證)
+            🔴 以 **POST** 送出:查詢字串可能是一個人名,放在 URL 會進瀏覽器歷史、gateway 的 access log
+               與 Referer(T16b 找人同一條理由)。查詢字串**不進 log**。
+            🔴 不搜訊息內文(`_match` 的說明)。
+            ⚠ T61(Q-20261215-1833 交辦):窗原本沒有這個端點(T36「窗不改版」),現在兩種呈現同一套;
+              窗在搜尋時**不列同部門**(結果只有符合的)。
+            """
+            sub, roles = identity
+            query = direct.validate_query(q)
+            people = []
+            with session_scope() as s:
+                rows = _thread_rows(s, sub)
+                totals = _unread_totals(s, sub)
+                # T50:有 `send_message` 才找「其他人」(reader 點了也不能寄);條件同 `find_people`
+                #      (收得到信、排除自己、≤ 20 筆)。已有對話的人只列在「對話」區,不出現兩次。
+                if query and has_capability(roles, CAP_SEND_MESSAGE):
+                    found, _more = direct.find_people(s, sender_sub=sub, query=query)
+                    have = {r["other_sub"] for r in rows}
+                    people = [p for p in found if p["sub"] not in have]
+                active = (direct.recently_active(s, {r["other_sub"] for r in rows} | {p["sub"] for p in people},
+                                                 request.app.state.clock())          # T53(只有完整頁亮燈)
+                          if mode.name == "full" else set())
+            shown = _match(rows, query) if query else rows
+            return _render(request, roles, mode, mode.tpl_list, threads=shown, query=query, people=people,
+                           dept=[], active_subs=active, notify_count=totals["notify"], unread_total=totals["total"])
+
+    _register_search(FULL)
+    _register_search(DOCK)
 
     @router.post("/t/{thread_id}/hide", include_in_schema=False)
     def hide(

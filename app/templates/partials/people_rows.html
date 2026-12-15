@@ -1,0 +1,21 @@
+{# 一區人名(T50「其他人」;T61 抽出,窗的「其他人」與「同部門」共用)。
+   需要:rows(`direct.find_people` / `direct.same_department` 的 dict)、title、thread_href(這種呈現的對話頁前綴);
+         選用 active_subs(T53 橘燈,只有完整頁傳)。
+   點人 → `{thread_href}to/{sub}`:已有對話轉過去,沒有就是第一則的表單(`routes_direct.to_person`)。
+   🔴 名冊值已剔除不可見字元;照常跳脫,不得加 `|safe`。
+   T51:第一行姓名(沒有就帳號),第二行帳號 · 部門 —— 帳號永遠看得到(計畫書 §3.3)。 #}
+<section class="find-people" aria-label="{{ title }}">
+  <h3 class="find-people-title">{{ title }}</h3>
+  <ul class="thread-list">
+    {% for p in rows %}
+    <li>
+      <a class="thread-row person-row" href="{{ thread_href }}to/{{ p.sub }}">
+        <span class="thread-avatar" aria-hidden="true">{{ (p.name_zh or p.name or p.username)[:1]|upper }}</span>
+        {% set names = p.display_name %}
+        <span class="thread-peer">{% if p.sub in (active_subs or ()) %}<span class="presence-dot" title="5 分鐘內用過站內信" aria-label="5 分鐘內用過站內信"></span>{% endif %}{{ names or p.username }}</span>
+        <span class="thread-preview">{% if names %}{{ p.username }}{% if p.org %} · {% endif %}{% endif %}{{ p.org or '' }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>

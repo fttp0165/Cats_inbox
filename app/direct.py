@@ -474,6 +474,68 @@ def list_threads(session: Session, *, sub: str) -> list[dict]:
 
 
 
+DEPT_LIMIT = 30              # T61:窗裡「同部門」最多列幾人
+ORG_SEPARATOR = "、"          # 名冊 `org_label` 多個部門的分隔(`app/models.py::DirectoryPerson`)
+
+
+def _orgs(label: str | None) -> set[str]:
+    """`org_label` → 部門字串集合(去前後空白、丟空字串)。"""
+    return {x.strip() for x in (label or "").split(ORG_SEPARATOR) if x.strip()}
+
+
+def same_department(session: Session, *, sub: str, exclude=(), limit: int = DEPT_LIMIT) -> list[dict]:
+    """T61:與我同部門、收得到信的人(Q-20261215-1834 選 A)。
+
+    參數: sub — 我(取自 token);exclude — 不列的 sub(已有對話的人);limit — 最多幾人
+    回傳: [{"sub", "username", "name_zh", "name", "org", "display_name"}, ...](同 `find_people` 的形狀)
+    副作用: 無(只讀名冊與 `app_user` 的兩個時間)
+    規則:
+      - 「同部門」= 名冊 `org_label` 以「、」切開後,與我**任一個部門字串完全相同**
+        (「新竹 / RF 測試部」與「新竹 / RF 測試部二」不同部門;不做前綴比對,免得一層大部門把整個處都列出來)。
+      - 條件同 `find_people`:`enabled`、`present`、不是自己。
+      - 排序同 T60:`last_seen_at` / `last_login_at` 較晚者由新到舊,沒用過的排後面,再依帳號。
+    🔴 我不在名冊或沒有部門 → 空串列(不退回列全名冊)。
+    🔴 名冊值剔除不可見字元(`strip_invisible`),同 `find_people`。
+    """
+    me = session.get(DirectoryPerson, sub)
+    mine = _orgs(me.org_label if me else None)
+    if not mine:
+        return []
+    # 先以 LIKE 縮小範圍(任一個部門字串出現在 org_label 裡),再在 Python 以完整字串比對
+    like_any = [DirectoryPerson.org_label.like(f"%{_like_escape(o)}%", escape="\\") for o in mine]
+    cond = like_any[0]
+    for c in like_any[1:]:
+        cond = cond | c
+    skip = set(exclude) | {sub}
+    rows = session.execute(
+        select(DirectoryPerson, AppUser.last_seen_at, AppUser.last_login_at)
+        .outerjoin(AppUser, AppUser.sub == DirectoryPerson.sub)
+        .where(DirectoryPerson.enabled.is_(True), DirectoryPerson.present.is_(True), cond)
+        .order_by(DirectoryPerson.username, DirectoryPerson.sub)).all()
+    picked = [(p, seen, login) for p, seen, login in rows
+              if p.sub not in skip and _orgs(p.org_label) & mine]
+
+    def last_used(item):
+        ts = [t for t in item[1:] if t is not None]
+        return max(_aware(t) for t in ts) if ts else None
+
+    used = sorted((x for x in picked if last_used(x) is not None), key=last_used, reverse=True)
+    ordered = used + [x for x in picked if last_used(x) is None]
+    return [{
+        "sub": p.sub,
+        "username": strip_invisible(p.username),
+        "name_zh": strip_invisible(p.name_zh),
+        "name": strip_invisible(p.name),
+        "org": strip_invisible(p.org_label),
+        "display_name": display_names(p.name_zh, p.name),
+    } for p, _s, _l in ordered[:limit]]
+
+
+def _aware(t: datetime) -> datetime:
+    """SQLite(測試)讀回的時間沒有時區;一律視為 UTC,才能與 PostgreSQL 的值互相比較。"""
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+
 def image_ids_for(session: Session, message_ids) -> dict[str, str]:
     """`{message_id: image_id}`(皆為 str):這幾則裡有圖片的那幾則(T57 泡泡顯示用)。
 

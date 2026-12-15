@@ -499,7 +499,15 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 .find-people-title { font-size: .8rem; font-weight: 600; color: var(--muted); margin: .25rem 0 .4rem; letter-spacing: .02em; }
 .chat-empty-new { flex: 1 1 auto; }
 /* T51:「其他人」沒有時間欄 —— 兩行都跨到最後一欄,部門不再跟姓名搶寬度;對話標題下的帳號 */
-.chat-side .person-row .thread-peer, .chat-side .person-row .thread-preview { grid-column: 2 / -1; }
+.chat-side .person-row .thread-peer, .chat-side .person-row .thread-preview,
+.person-row .thread-peer, .person-row .thread-preview { grid-column: 2 / -1; }
+/* T61(Q-20261215-1834 選 A;參考 Messenger「聊天室」):窗的搜尋欄 —— 圓角、放大鏡在左;Enter 送出(表單本來就會) */
+.dock-search { display: flex; align-items: center; gap: .45rem; margin: 0 0 .6rem; padding: .45rem .8rem;
+  background: #eef1f5; border-radius: 999px; color: var(--muted); max-width: 100%; }
+.dock-search:focus-within { outline: 2px solid var(--brand); outline-offset: 1px; }
+.dock-search input { flex: 1 1 auto; min-width: 0; border: 0; background: transparent; outline: none; font-size: .9rem; color: var(--ink); }
+/* 窗的人名列:頭像 + 兩行,與完整頁左欄同一個格線 */
+.person-row { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
 .chat-account { margin: .1rem 0 0; color: var(--ink-soft); font-size: .9rem; }
 
 /* ── T53:最近活動燈(Q-20261209-1624-2;憲法 A.1 v1.21)──────────────────────

@@ -1,4 +1,8 @@
-{# 窗:對話列表(T16c)。內容與完整頁同一份 `partials/thread_list.html`。 #}
+{# 窗:對話列表(T16c)。內容與完整頁同一份 `partials/thread_list.html`。
+   T61(Q-20261215-1833 交辦、Q-20261215-1834 選 A;Benny 給的參考是 Messenger「聊天室」):
+     上方搜尋欄(帳號 / 中文名 / 英文名;POST 到本頁,查詢字串不進 URL 與 log),
+     下方「同部門」(沒在搜尋時;有 `send_message` 才有)、搜尋時是「其他人」。
+   🔴 回填的查詢字串照常跳脫,不得加 `|safe`。 #}
 {% extends "layout/dock.html" %}
 {% block title %}對話{% endblock %}
 {% block head_actions %}
@@ -6,5 +10,14 @@
   <a class="dock-link" href="{{ full_list_href }}" target="_top">在完整頁面開啟</a>
 {% endblock %}
 {% block content %}
+  <form class="dock-search" method="post" action="{{ list_href }}" role="search">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ icons.icon("search", 16) }}
+    <label class="visually-hidden" for="dock-q">{{ '搜尋同仁或對話(帳號、中英文姓名)' if can_send else '搜尋對方帳號或姓名' }}</label>
+    <input id="dock-q" name="q" type="search" maxlength="64" value="{{ query or '' }}"
+           placeholder="{{ '搜尋同仁(帳號、中英文姓名)' if can_send else '搜尋對方帳號或姓名' }}" autocomplete="off">
+  </form>
   {% include "partials/thread_list.html" %}
+  {% if people %}{% with rows=people, title="其他人" %}{% include "partials/people_rows.html" %}{% endwith %}{% endif %}
+  {% if dept %}{% with rows=dept, title="同部門" %}{% include "partials/people_rows.html" %}{% endwith %}{% endif %}
 {% endblock %}

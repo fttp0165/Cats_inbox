@@ -1,0 +1,25 @@
+{# 窗:與一個還沒聊過的人(T61;完整頁 `thread_new.html` 的窗版)。
+   由 `GET /dock/t/to/{sub}` 算繪(已有對話時那個端點直接 303 到窗裡那一串)。
+   🔴 表單送到既有的 `/dock/start`(開對話 + 第一則,轉回窗內的對話);**打開本頁不建立任何東西**。
+   🔴 `peer` 是名冊標示(已剔除不可見字元),照常跳脫。 #}
+{% extends "layout/dock.html" %}
+{% block title %}與 {{ peer }} 的對話{% endblock %}
+{% block head %}
+  <a class="dock-back" href="{{ list_href }}">{{ icons.icon("arrow", 14) }}{{ peer }}</a>
+{% endblock %}
+{% block content %}
+  <p class="empty-hint">還沒有與對方的對話,送出第一則就會開始。</p>
+  <form class="reply-form" method="post" action="{{ start_action }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="recipient" value="{{ peer_sub }}">
+    <label class="form-label visually-hidden" for="reply-body">第一則內容</label>
+    <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
+              required autofocus data-enter-send placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+    <div class="form-actions">
+      <p class="enter-hint">Enter 送出,Shift+Enter 換行</p>
+      <button class="btn btn-brand" type="submit">送出</button>
+    </div>
+  </form>
+  {# T54:Enter 送出。腳本帶這一次回應的 CSP nonce(main.py 的 script-src 只放行它)#}
+  <script src="{{ base_path }}/assets/chat.js" nonce="{{ request.state.csp_nonce }}" defer></script>
+{% endblock %}

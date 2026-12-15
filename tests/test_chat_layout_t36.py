@@ -263,18 +263,29 @@ def test_css_has_two_pane_and_feed_rules(app_client):
 # 驗收 6:浮動窗輸出不變
 # ═══════════════════════════════════════════════════════════════════
 def test_dock_list_and_thread_have_no_sidebar_search_or_avatar(app_client, db_session):
+    """窗沒有兩欄、對話列沒有頭像字與反白。
+
+    ⚠ T61(Q-20261215-1833 交辦、Q-20261215-1834 選 A)起**窗的列表**有自己的搜尋欄(`dock-search`)與人名頭像:
+      原本「`/dock/` 不得出現 `name="q"`、`thread-avatar`」是 T36「窗不改版」的決定,Benny 要改,改成驗新的邊界 ——
+      窗仍然沒有左欄(`chat-side` / `chat-search`)、對話列沒有頭像字與 `aria-current`;**窗的對話頁**照舊沒有搜尋。
+    """
     http, _ = _ready(app_client, db_session)
     a, _b = _two_threads(db_session)
     for path in ("/inbox/dock/", f"/inbox/dock/t/{a}"):
         html = http.get(path).text
-        for marker in ("chat-side", "chat-search", "thread-avatar", "aria-current", 'name="q"'):
-            assert marker not in html, f"{path} 出現了 {marker}:窗不改版"
+        for marker in ("chat-side", "chat-search", "aria-current"):
+            assert marker not in html, f"{path} 出現了 {marker}:窗沒有兩欄"
+        rows = re.findall(r'<a class="thread-row(?! person-row)[^"]*".*?</a>', html, re.S)
+        assert all("thread-avatar" not in r for r in rows), "窗的對話列沒有頭像字"
+    thread = http.get(f"/inbox/dock/t/{a}").text
+    assert 'name="q"' not in thread and "dock-search" not in thread, "窗的對話頁沒有搜尋"
 
 
-def test_dock_has_no_search_endpoint(app_client, db_session):
+def test_dock_search_endpoint_exists_since_t61(app_client, db_session):
+    """⚠ T36 原為 `test_dock_has_no_search_endpoint`(`POST /dock/` → 405);T61 起窗也能搜尋,改驗它存在且要 CSRF。"""
     http, token = _ready(app_client, db_session)
-    r = http.post("/inbox/dock/", data={"csrf_token": token, "q": "林"}, follow_redirects=False)
-    assert r.status_code == 405
+    assert http.post("/inbox/dock/", data={"csrf_token": token, "q": "林"}, follow_redirects=False).status_code == 200
+    assert http.post("/inbox/dock/", data={"csrf_token": "x", "q": "林"}, follow_redirects=False).status_code == 403
 
 
 # ═══════════════════════════════════════════════════════════════════
