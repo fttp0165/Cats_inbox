@@ -1,7 +1,8 @@
 {# 訊息查詢 第一步:使用者列表(T39;Q-20261209-1051)。需 `audit_messages`(只有 admin)。
 
-   🔴 這一頁只有**名冊**(帳號、姓名、部門):不查訊息、不寫稽核,也不顯示「此人有幾則訊息」——
-      那是訊息資訊,要經過一次有稽核的查詢才能看(計畫書 §3)。
+   🔴 這一頁是**名冊**(帳號、姓名、部門)+ T63 起每人「訊息數」(Q-20261215-1910 選 A):
+      則數是訊息資訊,所以**每次開這一頁就寫一列稽核**(`view=people`;不佔每小時額度)。
+      主旨、內文、跟誰往來照舊不在這一頁。
    🔴 整張表是**一個** POST 表單:每一列是一顆送出鈕(`name="user"` = sub)。
       人不進網址;按下去就是一次查詢(對談對象清單),寫一列稽核(事由由伺服器自動寫,T55)。
    🔴 頁首那段說明(稽核、所有管理員看得到)不得拿掉(`tests/test_message_audit*.py`)。
@@ -27,7 +28,7 @@
   <div class="note mb-3">
     {{ icons.icon("info", 16) }}
     <span>
-      看對談對象、看對話、看更早的訊息,<strong>每一步</strong>都自動寫進<strong>稽核紀錄</strong>(日期時間、哪位管理員、看了誰、看到哪幾則);
+      開這一頁(含每人訊息數)、看對談對象、看對話、看更早的訊息,<strong>每一步</strong>都自動寫進<strong>稽核紀錄</strong>(日期時間、哪位管理員、看了誰、看到哪幾則);
       紀錄<strong>不能修改或刪除</strong>,<strong>所有管理員</strong>都看得到彼此的查詢。當事人不會收到通知。
       要用關鍵字、日期、類別查,請用「進階查詢」。
     </span>
@@ -64,13 +65,15 @@
     <div class="table-card">
       <div class="table-responsive">
         <table class="table table-sm align-middle">
-          <thead><tr><th>帳號</th><th>姓名</th><th>部門</th><th></th></tr></thead>
+          <thead><tr><th>帳號</th><th>姓名</th><th>部門</th><th class="text-end">訊息數</th><th></th></tr></thead>
           <tbody>
           {% for r in rows %}
-            <tr>
+            <tr data-sub="{{ r.sub }}">
               <td class="text-nowrap">{{ r.username or '—' }}{% if r.platform_enabled is sameas false or not r.is_active %} <span class="pill">已停用</span>{% endif %}<br><code class="sub-code">{{ r.sub }}</code></td>
               <td>{{ r.name_zh or r.name or '—' }}</td>
               <td>{{ r.org_label or '—' }}</td>
+              {# T63:寄出 + 收到(含系統通知);沒有訊息 = 0 #}
+              <td class="text-end text-nowrap" data-msg-count="{{ counts.get(r.sub, 0) }}">{{ counts.get(r.sub, 0) }}</td>
               <td class="text-end"><button class="btn btn-sm btn-outline-secondary" type="submit" name="user" value="{{ r.sub }}">看對談對象</button></td>
             </tr>
           {% endfor %}

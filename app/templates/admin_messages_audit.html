@@ -47,8 +47,13 @@
             <td class="audit-reason">{{ r.reason }}</td>
             <td class="audit-criteria">
               {% set c = r.criteria %}
-              {# T39:三種形狀。未知形狀(日後新增而本模板沒跟上)照舊列條件欄位,不會整列消失 #}
-              {% if r.view == "partners" %}
+              {# T39:四種形狀(T63 加 people)。未知形狀(日後新增而本模板沒跟上)照舊列條件欄位,不會整列消失 #}
+              {% if r.view == "people" %}
+                {# T63:開人員列表(含每人訊息數);條件是名冊條件 #}
+                <div>看了人員列表(含訊息數)</div>
+                {% if c.q %}<div>找人:{{ c.q }}</div>{% endif %}
+                {% if c.dept %}<div>部門:{{ '(無部門)' if c.dept == '__none__' else c.dept }}</div>{% endif %}
+              {% elif r.view == "partners" %}
                 <div>看了 {{ name_only(r.user_label, c.user) }} 的對談對象</div>
               {% elif r.view == "thread" and c.peer == "system" %}
                 <div>看了 {{ name_only(r.user_label, c.user) }} 的系統通知{% if c.before %}(更早){% endif %}</div>
@@ -63,7 +68,7 @@
                 {% if c.date_from %}<div>期間:{{ c.date_from }} ~ {{ c.date_to }}</div>{% endif %}
               {% endif %}
             </td>
-            <td class="text-nowrap">{{ r.result_count }}{% if r.view == "partners" %} 個對象{% endif %}</td>
+            <td class="text-nowrap">{{ r.result_count }}{% if r.view == "partners" %} 個對象{% elif r.view == "people" %} 人{% endif %}</td>
           </tr>
         {% endfor %}
         </tbody>

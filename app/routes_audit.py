@@ -4,7 +4,8 @@
 用途: T39 起入口是三步 —— 使用者列表 → 對談對象清單 → 對話紀錄(Q-20261209-1051 選 A);
       原本的條件表單收進「進階查詢」(`/admin/messages/advanced`,查詢仍送 `/admin/messages/search`);
       另有稽核檢視頁。規則全在 `app/message_audit.py`;這裡只做「能力 → CSRF → 驗證 → 呼叫資料層 → 算繪」。
-副作用: 對談對象清單、對話紀錄、條件查詢各寫一列稽核;使用者列表**不寫**(它只有名冊,角色後台本來就看得到)。
+副作用: 對談對象清單、對話紀錄、條件查詢各寫一列稽核;使用者列表 ~~**不寫**~~ T63 起也寫一列
+      (它多了每人「訊息數」;Q-20261215-1910 選 A),但不佔每小時額度。
 
 🔴 T55 起事由**由伺服器自動產生**(`ma.auto_reason`:「日期時間 管理員 <帳號> 查閱」;Q-20261209-1636 選 A,
    憲法 A.3 ① v1.22):頁面沒有事由欄,表單送來的 `reason` 一律忽略(端點根本不收這個欄位)。
@@ -84,10 +85,12 @@ def build_audit_router(*, settings) -> APIRouter:
         used = sorted((r for r in rows if last_used(r) is not None), key=last_used, reverse=True)
         return used + [r for r in rows if last_used(r) is None]
 
-    def _people_page(request: Request, roles, *, q: str, dept: str):
-        """使用者列表(T39 第一步)。只有名冊資料:不查訊息、不寫稽核。
+    def _people_page(request: Request, sub: str, roles, *, q: str, dept: str):
+        """使用者列表(T39 第一步)。名冊資料 + T63 起每人「訊息數」。
 
-        🔴 列表上**不顯示**「此人有幾則訊息」—— 那是訊息資訊,要帶事由才能看(計畫書 §3)。
+        🔴 T63(Q-20261215-1910 選 A):則數是訊息資訊 → 每次算繪恰寫一列稽核(`view=people`),
+           事由照 T55 自動寫;不佔每小時額度(見 `ma.people_counts_and_record`)。
+           原本「不顯示則數、不寫稽核」(T39)以此取代。
         ⚠ 已停用的人照樣列出(標「已停用」):離職者的訊息往往正是要查的;角色後台不列他們是因為不能再授角色。
         """
         from app.routes_admin import _dept_options, _in_dept, _known_depts, _merge_people
@@ -108,21 +111,25 @@ def build_audit_router(*, settings) -> APIRouter:
             rows = [r for r in rows if any(needle in (v or "").lower()
                                            for v in (r["username"], r["name_zh"], r["name"], r["sub"]))]
         rows = _recently_used_first(rows)
-        return _page(request, roles, "admin_messages_people.html", rows=rows, q=query, dept=dept,
+        reason = _auto(sub)
+        with session_scope() as db:
+            counts = ma.people_counts_and_record(db, actor_sub=sub, reason=reason,
+                                                 subs=[r["sub"] for r in rows], q=query, dept=dept)
+        return _page(request, roles, "admin_messages_people.html", rows=rows, counts=counts, q=query, dept=dept,
                      dept_options=dept_options, **_common())
 
     @router.get("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
     def people_page(request: Request, q: str = Query(""), dept: str = Query(""),
                     identity=Depends(require_capability(CAP_AUDIT_MESSAGES))):
-        """使用者列表(T39;不查訊息、不寫稽核)。
+        """使用者列表(T39;T63 起含訊息數、每次寫一列稽核)。
 
         參數: q — 帳號 / 姓名 / sub 片段;dept — 部門(選上層含下層;未知值 = 全部)
         錯誤: 未登入 401;沒有 `audit_messages`(非 admin)403;q 不合格 400
         ⚠ q、dept 在網址 query 上:它們是名冊條件(角色後台同樣以 query 帶部門),不是訊息查詢條件;
           存取紀錄只記路徑(T21),不會進 log。
         """
-        _sub, roles = identity
-        return _people_page(request, roles, q=q, dept=dept)
+        sub, roles = identity
+        return _people_page(request, sub, roles, q=q, dept=dept)
 
     @router.post("/admin/messages", response_class=HTMLResponse, include_in_schema=False)
     def people_page_with_reason(request: Request,
@@ -130,10 +137,10 @@ def build_audit_router(*, settings) -> APIRouter:
                                 _csrf=Depends(require_csrf)):
         """從對談對象 / 對話頁「換一個人」:回到同一張列表。
 
-        🔴 不查訊息、不寫稽核。T55 起沒有事由要帶回(保留 POST 是為了既有的「換一個人」按鈕不必改方法)。
+        🔴 T63 起同 GET:寫一列稽核(`view=people`)。T55 起沒有事由要帶回(保留 POST 是為了既有的「換一個人」按鈕不必改方法)。
         """
-        _sub, roles = identity
-        return _people_page(request, roles, q="", dept="")
+        sub, roles = identity
+        return _people_page(request, sub, roles, q="", dept="")
 
     @router.post("/admin/messages/user", response_class=HTMLResponse, include_in_schema=False)
     def partners_page(request: Request,

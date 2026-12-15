@@ -239,9 +239,14 @@ def check_query_rate(session: Session, *, actor_sub: str) -> None:
     since = datetime.now(timezone.utc) - QUERY_WINDOW
     # ⚠ 寫成 `func.count(MessageQueryAudit.id)` 而不是 `.select_from(MessageQueryAudit)`:
     #   源碼守門(`test_no_code_path_updates_or_deletes_the_audit_table`)只准這張表以欄位或 `select()` 的第一個參數出現
+    # T63:開人員列表(`view=people`)的稽核列**不算**額度 —— 它只揭露「每人幾則」,不揭露跟誰、內容;
+    #   若算進去,管理員來回「換一個人」幾次就查不了真正的對話。條件查詢的 criteria 沒有 view 鍵(→ NULL),
+    #   所以要寫成「NULL 或不是 people」,只寫 `!=` 會把條件查詢漏算(SQL 的 NULL != 'people' 是 NULL)。
+    view = MessageQueryAudit.criteria["view"].as_string()
     done = session.scalar(
         select(func.count(MessageQueryAudit.id))
-        .where(MessageQueryAudit.actor_sub == actor_sub, MessageQueryAudit.queried_at >= since))
+        .where(MessageQueryAudit.actor_sub == actor_sub, MessageQueryAudit.queried_at >= since,
+               or_(view.is_(None), view != VIEW_PEOPLE)))
     if done >= QUERIES_PER_HOUR:
         # 🔴 只記 sub 與固定代碼;條件、事由不進 log(A.3 例外條件 ②)
         log_event("rate_limited", sub=actor_sub, reason="message_queries")
@@ -391,6 +396,38 @@ def partners_and_record(session: Session, *, actor_sub: str, reason: str, user_r
                  criteria={"view": "partners", "user": user})
     log_event("messages_queried", sub=actor_sub, result_count=len(rows))
     return user, rows
+
+
+VIEW_PEOPLE = "people"      # T63:人員列表那一種稽核列的 criteria.view
+
+
+def people_counts_and_record(session: Session, *, actor_sub: str, reason: str, subs: list[str],
+                             q: str, dept: str) -> dict[str, int]:
+    """人員列表的「訊息數」+ 寫稽核(同一個交易;T63,Q-20261215-1910 選 A)。
+
+    參數: subs — 列表上**這一次**列出的人(已依找人 / 部門篩過);q、dept — 名冊條件(只進稽核表)
+    回傳: {sub: 則數};則數 = 此人收到的所有訊息(私訊 + 系統通知)+ 此人寄出的私訊。
+          公告不算(不是逐人一列,全員看得到);沒有訊息的人不在 dict 裡(呼叫端當 0)
+    副作用: INSERT 一列稽核(`criteria={"view":"people","q","dept"}`、`message_ids=[]`、
+            `result_count`=列出幾人);log `messages_queried`(sub + 筆數)
+    🔴 **不檢查、也不佔**每小時額度(`check_query_rate` 排除 view=people):只揭露則數。
+    🔴 先寫稽核、再回結果;q、dept 可能是人名,只進稽核表,不進 log(A.3 ②)。
+    ⚠ 兩個 GROUP BY 一次算整張表(不是每人一個查詢);名冊幾百人、訊息逐人一列,走既有的收件人索引。
+    """
+    counts: dict[str, int] = {}
+    if subs:
+        wanted = list(set(subs))
+        for col, extra in ((Message.recipient_sub, None),
+                           (Message.sender_sub, Message.category == CATEGORY_DIRECT)):
+            stmt = select(col, func.count(Message.id)).where(col.in_(wanted))
+            if extra is not None:
+                stmt = stmt.where(extra)
+            for who, n in session.execute(stmt.group_by(col)).all():
+                counts[who] = counts.get(who, 0) + int(n)
+    record_query(session, actor_sub=actor_sub, reason=reason, shown_ids=[], result_count=len(subs),
+                 criteria={"view": VIEW_PEOPLE, "q": q, "dept": dept})
+    log_event("messages_queried", sub=actor_sub, result_count=len(subs))
+    return counts
 
 
 def thread_and_record(session: Session, *, actor_sub: str, reason: str, user_raw: str, peer_raw: str,

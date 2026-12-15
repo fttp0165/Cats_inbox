@@ -5,7 +5,8 @@
 上位:憲法 A.3 唯一例外四條件;`docs/plans/管理員訊息查詢改版計畫書.md` v1.1。
 
 🔴 改的是**入口與畫面**,不是規則:每一個「看到訊息資訊」的步驟(對談對象清單、對話紀錄、更早)
-   都要帶事由、寫恰好一列稽核、只記 sub + 筆數進 log;只看名冊(使用者列表)的那一步零稽核。
+   都要帶事由、寫恰好一列稽核、只記 sub + 筆數進 log;~~只看名冊(使用者列表)的那一步零稽核~~
+   T63 起使用者列表多了每人訊息數,也寫一列(view=people)。
 🔴 每一支「被拒」的測試都同時斷言**零稽核列**(同 T16f)。
 """
 from __future__ import annotations
@@ -108,7 +109,7 @@ def test_not_logged_in_is_401(app_client, db_session, path):
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 驗收 7:使用者列表 —— 只有名冊,零稽核
+# 驗收 7:使用者列表 —— 名冊 + 每人訊息數;T63 起每次開恰一列稽核(view=people)
 # ═══════════════════════════════════════════════════════════════════
 def test_people_list_shows_directory_without_any_message_info(app_client_bootstrap, db_session):
     http, _tok = _admin(app_client_bootstrap, db_session)
@@ -125,7 +126,9 @@ def test_people_list_shows_directory_without_any_message_info(app_client_bootstr
     assert re.search(r'<form[^>]+method="post"[^>]+action="/inbox/admin/messages/user"', r.text)
     assert 'name="reason"' not in r.text
     assert f'name="user" value="{ALICE}"' in r.text
-    assert _audits(db_session) == []
+    # T63(Q-20261215-1910 選 A):多了每人訊息數 → 恰一列 people 稽核,不含任何訊息 id
+    a = _audits(db_session)
+    assert [x.criteria["view"] for x in a] == ["people"] and a[0].message_ids == []
 
 
 def test_people_list_search_and_dept_filter(app_client_bootstrap, db_session):
@@ -137,16 +140,20 @@ def test_people_list_search_and_dept_filter(app_client_bootstrap, db_session):
     assert f'value="{CAROL}"' in r.text and f'value="{ALICE}"' not in r.text
     r = http.get(LIST, params={"dept": "新竹"})                   # 選上層含下層
     assert f'value="{CAROL}"' in r.text and f'value="{ALICE}"' not in r.text
-    assert _audits(db_session) == []
+    assert [x.criteria["view"] for x in _audits(db_session)] == ["people"] * 3      # T63:每次開各一列
 
 
 def test_back_to_list_by_post_without_audit(app_client_bootstrap, db_session):
-    """從對談對象頁「換一個人」:POST 回列表、不寫稽核;T55 起送來的 reason 不回填(沒有欄位)。"""
+    """從對談對象頁「換一個人」:POST 回列表;T55 起送來的 reason 不回填(沒有欄位)。
+
+    ⚠ 函式名沿用(T39);T63 起這一步寫一列 people 稽核,事由照樣是自動的、不是送來的那一句。
+    """
     http, tok = _admin(app_client_bootstrap, db_session)
     r = http.post(LIST, data=_f(tok, reason="<b>REASON-PREFILL</b> 依法遵調查"), follow_redirects=False)
     assert r.status_code == 200 and "location" not in r.headers
     assert "REASON-PREFILL" not in r.text
-    assert _audits(db_session) == []
+    a = _audits(db_session)
+    assert [x.criteria["view"] for x in a] == ["people"] and AUTO.match(a[0].reason)
 
 
 def test_back_to_list_requires_csrf(app_client_bootstrap, db_session):
@@ -206,7 +213,7 @@ def test_t60_people_list_recently_used_first(app_client_bootstrap, db_session):
     r = http.get(LIST, params={"q": "o"})                         # 搜尋後同一套順序:bob 在 carol 前
     assert order(r.text, (BOB, CAROL)) == [BOB, CAROL]
     assert "最後使用" not in r.text                               # 只改順序,不顯示時間
-    assert _audits(db_session) == []
+    assert all(x.criteria["view"] == "people" for x in _audits(db_session))   # T63:只有開列表的稽核
 
 
 @pytest.mark.parametrize("path,over,code", [
@@ -414,7 +421,7 @@ def test_nothing_about_the_steps_reaches_the_logs(app_client_bootstrap, db_sessi
         assert s not in text, f"🔴 {s!r} 進了 log"
     logs = [json.loads(x) for x in out.out.splitlines() if x.startswith("{")]
     q = [x for x in logs if x.get("event") == "messages_queried"]
-    assert len(q) == 2
+    assert len(q) == 3                  # 對談對象 + 對話 + T63 起「換一個人」回列表也算一次
     for e in q:
         assert set(e) - {"event", "ts", "level"} == {"sub", "result_count"}, e
         assert e["sub"] == ME
@@ -481,8 +488,8 @@ def test_browser_walks_people_partners_thread(live, browser, db_session):
         page.screenshot(path=f"{shots}/t39_3_thread.png", full_page=True)
     ctx.close()
     rows = _audits(db_session)
-    assert [r.criteria.get("view") for r in rows] == ["partners", "thread"]
-    assert all(AUTO.match(r.reason) for r in rows), "T55:兩步的事由都是自動寫的"
+    assert [r.criteria.get("view") for r in rows] == ["people", "partners", "thread"]   # T63:列表那一步也記
+    assert all(AUTO.match(r.reason) for r in rows), "T55:每一步的事由都是自動寫的"
 
 
 try:
