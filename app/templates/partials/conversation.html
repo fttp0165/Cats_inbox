@@ -18,9 +18,12 @@
 {% endif %}
 {% include "partials/bubbles.html" %}
 
+{# T65:有回覆表單時「檢查新訊息」改放在表單第一列(與圖片鈕同一列);沒有表單時照舊單獨一段 #}
+{% if not show_reply_form %}
 <p class="conversation-refresh">
   <a class="btn-quiet" href="{{ thread_href }}{{ thread_id }}">{{ icons.icon("clock", 14) }}檢查新訊息</a>
 </p>
+{% endif %}
 {% endif %}
 
 {% if show_reply_form %}
@@ -30,15 +33,23 @@
      第一則的表單(thread_new / dock/thread_new / find_people)貼圖不做事,所以那三處**不加**這句。 #}
   <form class="reply-form" method="post" action="{{ thread_href }}{{ thread_id }}/send" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# T65(Q-20261216-1332):圖片鈕從送出列最右邊移到文字框正上方 —— 窗裡要捲到底才看得到它。
+       窗:[檢查新訊息] [圖片] 同一列;完整頁沒有「檢查新訊息」(T37 對話區自己更新),只有 [圖片]。
+       「檢查新訊息」是 <a>,放在表單裡不會送出表單。
+       T58:原生檔案欄位的「選擇檔案 / 未選擇任何檔案」在窗(360px)裡會被切掉 —— 欄位藏起來(仍可鍵盤聚焦),
+       整個 label 當按鈕;選了哪個檔由 chat.js 寫進 .reply-image-name(textContent,只在自己的瀏覽器顯示,不送出)。 #}
+    <div class="reply-tools">
+      {%- if mode != 'full' %}
+      <a class="btn-quiet" href="{{ thread_href }}{{ thread_id }}">{{ icons.icon("clock", 14) }}檢查新訊息</a>
+      {%- endif %}
+      <label class="reply-image">{{ icons.icon("image", 16) }}<span>圖片</span>
+        <span class="reply-image-name" aria-live="polite"></span>
+        <input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
+    </div>
     <label class="form-label visually-hidden" for="reply-body">回覆內容</label>
     <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
               data-enter-send placeholder="純文字,最多 {{ body_max }} 字;可直接貼上圖片(Ctrl+V)"></textarea>
     <div class="form-actions">
-      {# T58:原生檔案欄位的「選擇檔案 / 未選擇任何檔案」在窗(360px)裡會被切掉 —— 欄位藏起來(仍可鍵盤聚焦),
-         整個 label 當按鈕;選了哪個檔由 chat.js 寫進 .reply-image-name(textContent,只在自己的瀏覽器顯示,不送出)。 #}
-      <label class="reply-image">{{ icons.icon("image", 16) }}<span>圖片</span>
-        <span class="reply-image-name" aria-live="polite"></span>
-        <input type="file" name="image" accept="image/jpeg,image/png,image/webp"></label>
       <p class="enter-hint">Enter 送出,Shift+Enter 換行</p>
       <button class="btn btn-brand" type="submit">送出</button>
     </div>

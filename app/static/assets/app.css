@@ -190,7 +190,9 @@ code, .app-sub { font-size: .85em; color: var(--brand-ink); }
 /* T56:附一張圖片 —— 排在最右邊,不擠動送出鈕。
    T58:原生欄位藏起來(窗 360px 放不下「選擇檔案 / 未選擇任何檔案」),整個 label 是一顆小鈕;
        不用 display:none —— 那樣鍵盤 Tab 不到、也有瀏覽器不讓 label 打開它。 */
-.reply-image { order: 3; margin: 0 0 0 auto; position: relative; display: inline-flex; align-items: center; gap: .35rem;
+/* T65:圖片鈕移到文字框上方的 .reply-tools 列(窗裡與「檢查新訊息」同一列),不再在送出列 —— 拿掉 order 與靠右 */
+.reply-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0 .5rem; }
+.reply-image { margin: 0; position: relative; display: inline-flex; align-items: center; gap: .35rem;
   font-size: .8rem; color: var(--ink-soft); border: 1px solid var(--line, #d5dbe3); border-radius: 999px;
   padding: .3rem .75rem; cursor: pointer; max-width: 100%; }
 .reply-image:hover { background: #f3f5f8; }
