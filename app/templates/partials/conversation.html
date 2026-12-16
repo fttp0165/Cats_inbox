@@ -25,12 +25,14 @@
 
 {% if show_reply_form %}
   {# T56:可以附一張圖片(multipart);textarea 不再 required —— 只傳圖時要能送出,空白送出由伺服器回 400。
-     🔴 accept 只是給檔案選擇器的提示,不是檢查:格式一律由伺服器看檔頭判定(app/images.py)。 #}
+     🔴 accept 只是給檔案選擇器的提示,不是檢查:格式一律由伺服器看檔頭判定(app/images.py)。
+     T64(Q-20261216-1315):placeholder 提示可貼圖(T62)。只有這個表單有圖片欄位;
+     第一則的表單(thread_new / dock/thread_new / find_people)貼圖不做事,所以那三處**不加**這句。 #}
   <form class="reply-form" method="post" action="{{ thread_href }}{{ thread_id }}/send" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label class="form-label visually-hidden" for="reply-body">回覆內容</label>
     <textarea class="form-control" id="reply-body" name="body" rows="3" maxlength="{{ body_max }}"
-              data-enter-send placeholder="純文字,最多 {{ body_max }} 字"></textarea>
+              data-enter-send placeholder="純文字,最多 {{ body_max }} 字;可直接貼上圖片(Ctrl+V)"></textarea>
     <div class="form-actions">
       {# T58:原生檔案欄位的「選擇檔案 / 未選擇任何檔案」在窗(360px)裡會被切掉 —— 欄位藏起來(仍可鍵盤聚焦),
          整個 label 當按鈕;選了哪個檔由 chat.js 寫進 .reply-image-name(textContent,只在自己的瀏覽器顯示,不送出)。 #}

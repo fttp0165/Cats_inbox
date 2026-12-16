@@ -107,3 +107,24 @@ except pytest.skip.Exception:  # 沒有 playwright 套件
     @pytest.fixture()
     def browser():
         pytest.skip("playwright 未安裝")
+
+
+# ═══════════════════════════════════════════════════════════════════
+# T64(Q-20261216-1315 交辦):回覆框提示可以貼圖;沒有圖片欄位的第一則表單不提
+# ═══════════════════════════════════════════════════════════════════
+PASTE_HINT = "可直接貼上圖片(Ctrl+V)"
+
+
+def test_t64_reply_box_hints_paste_only_where_image_field_exists(app_client, db_session):
+    from tests.test_images_t57 import _ready
+
+    http, _tok = _ready(app_client, db_session)
+    tid = _seed_thread(db_session, PEER, SELF_SUB, body="hi")
+    for path in (f"/inbox/t/{tid}", f"/inbox/dock/t/{tid}"):
+        r = http.get(path)
+        assert r.status_code == 200, path
+        assert f'placeholder="純文字,最多 2000 字;{PASTE_HINT}"' in r.text, path
+    for path in ("/inbox/t/new", "/inbox/dock/new"):
+        r = http.get(path)
+        assert r.status_code == 200, path
+        assert PASTE_HINT not in r.text, path            # 第一則沒有圖片欄位,貼圖不做事(T62 驗收 3)
